@@ -63,15 +63,22 @@ XBOX_BUTTONS = {
 
 # RC inputs that can be mapped to buttons
 RC_BUTTON_SOURCES = [
-    'camera_up',      # Camera wheel pushed up
-    'camera_down',    # Camera wheel pushed down
-    'c1',             # C1 button
-    'c2',             # C2 button
-    'photo',          # Photo/shutter button
-    'video',          # Video record button
-    'fn',             # Function button
-    'scroll_up',      # Scroll wheel up
-    'scroll_down',    # Scroll wheel down
+    'camera_up',      # Left dial past threshold, up
+    'camera_down',    # Left dial past threshold, down
+    'photo',          # Shutter button
+    'video',          # Record button
+    'stick_press',    # 5-way stick pressed in (smart controllers)
+    'side_round',     # Round side button (smart controllers)
+    'side_arrow',     # Arrow side button (smart controllers)
+    'hat_up',         # 5-way stick up (smart controllers)
+    'hat_down',       # 5-way stick down
+    'hat_left',       # 5-way stick left
+    'hat_right',      # 5-way stick right
+    'scroll_up',      # Right dial past threshold, up
+    'scroll_down',    # Right dial past threshold, down
+    'c1',             # C1 — DUML controllers only
+    'c2',             # C2 — DUML controllers only
+    'fn',             # Fn — DUML controllers only
 ]
 
 
@@ -119,13 +126,20 @@ class VirtualGamepad:
         self.button_map = {
             'camera_up': 'Y',
             'camera_down': 'B',
-            'c1': 'LB',
-            'c2': 'RB',
             'photo': 'A',
             'video': 'X',
+            'stick_press': 'LS',
+            'side_round': 'LB',
+            'side_arrow': 'RB',
+            'hat_up': 'DPad Up',
+            'hat_down': 'DPad Down',
+            'hat_left': 'DPad Left',
+            'hat_right': 'DPad Right',
+            'scroll_up': 'Start',
+            'scroll_down': 'Back',
+            'c1': 'LB',
+            'c2': 'RB',
             'fn': 'Back',
-            'scroll_up': 'DPad Up',
-            'scroll_down': 'DPad Down',
         }
 
         # Callback for gamepad status

@@ -20,7 +20,7 @@ from src.usb_transport import (
     DJI_PRODUCT_IDS,
 )
 from src.adb_transport import (
-    ADBJoystickTransport, scan_adb_devices, is_adb_available,
+    ADBJoystickTransport, scan_adb_devices, is_adb_available, UNAUTHORIZED_HELP,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,15 +85,19 @@ def scan_all_devices(probe_claim: bool = True) -> list[dict]:
     # the only transport that delivers stick data in real time — the DUML
     # register behind the USB bulk interface refreshes at about 1 Hz.
     if is_adb_available():
-        for dev in scan_adb_devices():
+        for dev in scan_adb_devices(include_unauthorized=True):
             model = dev['model'].replace('_', ' ') or dev['product'] or 'DJI Controller'
+            authorized = dev['state'] == 'device'
             devices.append({
                 'type': 'adb',
                 'device': f"ADB:{dev['serial']}",
-                'description': f"{model} (real-time)",
+                'description': (f"{model} (real-time)" if authorized
+                                else f"{model} — authorise USB debugging"),
                 'serial': dev['serial'],
                 'serial_short': dev['serial'][:10] + ('...' if len(dev['serial']) > 10 else ''),
                 'model': model,
+                'authorized': authorized,
+                'needs_auth': not authorized,
                 'is_dji': True,
             })
 
@@ -329,9 +333,13 @@ class RCConnection:
 
         # Auto-detect. ADB first: on smart controllers it is the only transport
         # that reports stick movement in real time.
-        if is_adb_available() and scan_adb_devices():
-            if self._connect_adb(serial=None):
-                return True
+        if is_adb_available():
+            if scan_adb_devices():
+                if self._connect_adb(serial=None):
+                    return True
+            elif scan_adb_devices(include_unauthorized=True):
+                # Do not drop to the 1 Hz DUML path without saying why.
+                self._fire_error(UNAUTHORIZED_HELP)
 
         serial_port = find_dji_port()
         if serial_port:

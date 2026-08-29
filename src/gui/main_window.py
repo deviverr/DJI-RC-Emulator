@@ -352,17 +352,13 @@ class MainWindow(QMainWindow):
         )
         zadig_layout = QHBoxLayout(self._zadig_banner)
         zadig_layout.setContentsMargins(10, 6, 10, 6)
-        zadig_text = QLabel(
-            "DJI RC detected via USB but the DUML interface can't be claimed.  "
-            "Click 'Setup Driver' for instructions."
-            if sys.platform != 'win32' else
-            "DJI RC detected via USB but needs WinUSB driver.  "
-            "Click 'Setup Driver' for instructions."
-        )
+        self._banner_reason = None
+        zadig_text = QLabel("")
+        self._banner_label = zadig_text
         zadig_text.setStyleSheet("color: #ffcc00; font-size: 11px;")
         zadig_text.setWordWrap(True)
         zadig_layout.addWidget(zadig_text, stretch=1)
-        self._zadig_btn = QPushButton("Setup Driver")
+        self._zadig_btn = QPushButton("How to fix")
         self._zadig_btn.setStyleSheet(
             "background-color: #886600; color: white; font-weight: bold; "
             "padding: 6px 14px; border-radius: 5px;"
@@ -459,14 +455,20 @@ class MainWindow(QMainWindow):
         btn_led_layout = QHBoxLayout()
         btn_led_layout.setSpacing(2)
         self._led_indicators = {}
+        # Controls that actually reach the app. C1, C2 and Fn are consumed by
+        # the controller's own firmware and never reach any transport, so they
+        # are not shown — they remain mappable for controllers that do send them.
         btn_defs = [
-            ('c1', 'C1', QColor(0, 200, 80)),
-            ('c2', 'C2', QColor(0, 200, 80)),
             ('photo', 'PHO', QColor(60, 160, 255)),
             ('video', 'VID', QColor(255, 80, 80)),
-            ('fn', 'FN', QColor(200, 160, 0)),
+            ('stick_press', 'STK', QColor(0, 200, 80)),
+            ('side_round', 'RND', QColor(0, 200, 80)),
+            ('side_arrow', 'ARW', QColor(0, 200, 80)),
+            ('hat_any', 'HAT', QColor(200, 160, 0)),
             ('camera_up', 'CM+', QColor(100, 200, 255)),
             ('camera_down', 'CM-', QColor(100, 200, 255)),
+            ('scroll_up', 'SC+', QColor(255, 170, 60)),
+            ('scroll_down', 'SC-', QColor(255, 170, 60)),
         ]
         for key, label, color in btn_defs:
             led = LEDIndicator(label, color)
@@ -594,9 +596,14 @@ class MainWindow(QMainWindow):
         self._cam_bar.setValue(int(cam * 100))
         self._scroll_bar.setValue(int(scr * 100))
 
-        # Button LED indicators
+        # Button LED indicators. 'hat_any' is a roll-up of the four directions.
+        hat_any = any(data.get(k, False) for k in
+                      ('hat_up', 'hat_down', 'hat_left', 'hat_right'))
         for key, led in self._led_indicators.items():
-            led.set_active(bool(data.get(key, False)))
+            if key == 'hat_any':
+                led.set_active(hat_any)
+            else:
+                led.set_active(bool(data.get(key, False)))
 
         # Trigger values
         lt = data.get('left_trigger', 0)
@@ -608,7 +615,8 @@ class MainWindow(QMainWindow):
         self._is_connected = connected
         self._status_indicator.set_connected(connected)
         if connected:
-            self._zadig_banner.setVisible(False)
+            if self._banner_reason != 'adb_auth':
+                self._zadig_banner.setVisible(False)
             self._status_label.setText(f"Connected ({port})")
             self._status_label.setStyleSheet("color: #44cc44;")
             self._connect_btn.setEnabled(False)
@@ -655,13 +663,19 @@ class MainWindow(QMainWindow):
         self._port_combo.addItem("Auto-detect", None)
 
         has_zadig_device = False
+        needs_adb_auth = False
 
         for dev in scan_all_devices(probe_claim=probe_claim):
             if dev['type'] == 'adb':
                 sn = dev.get('serial_short', '')
                 sn_part = f" S/N:{sn}" if sn else ""
-                display = f"\u2713 {dev['description']}{sn_part}"
-                data = {"type": "adb", "serial": dev['serial']}
+                if dev.get('needs_auth'):
+                    needs_adb_auth = True
+                    display = f"\u26A0 {dev['description']}{sn_part}"
+                    data = {"type": "adb_unauthorized", "serial": dev['serial']}
+                else:
+                    display = f"\u2713 {dev['description']}{sn_part}"
+                    data = {"type": "adb", "serial": dev['serial']}
                 self._port_combo.addItem(display, data)
             elif dev['type'] == 'serial':
                 display = f"{dev['device']} \u2014 {dev['description']}"
@@ -680,8 +694,26 @@ class MainWindow(QMainWindow):
                     data = {"type": "usb", "pid": dev['pid']}
                 self._port_combo.addItem(display, data)
 
-        # Show/hide Zadig banner — hide when already connected
-        self._zadig_banner.setVisible(has_zadig_device and not self._is_connected)
+        # Warning banner. Authorising ADB matters even while connected, because
+        # without it the app is stuck on the 1 Hz DUML transport.
+        if needs_adb_auth:
+            self._banner_reason = 'adb_auth'
+            self._banner_label.setText(
+                "Controller found over USB but USB debugging is not authorised — "
+                "stick data is limited to ~1 Hz until you allow it."
+            )
+            self._zadig_banner.setVisible(True)
+        elif has_zadig_device and not self._is_connected:
+            self._banner_reason = 'driver'
+            self._banner_label.setText(
+                "DJI RC detected via USB but needs WinUSB driver."
+                if sys.platform == 'win32' else
+                "DJI RC detected via USB but the DUML interface can't be claimed."
+            )
+            self._zadig_banner.setVisible(True)
+        else:
+            self._banner_reason = None
+            self._zadig_banner.setVisible(False)
 
         # Restore selection
         if current:
@@ -693,7 +725,18 @@ class MainWindow(QMainWindow):
         self._port_combo.blockSignals(False)
 
     def _show_zadig_instructions(self):
-        """Show platform-appropriate instructions for an unclaimable RC."""
+        """Show instructions for whatever the banner is currently reporting."""
+        if self._banner_reason == 'adb_auth':
+            from src.adb_transport import UNAUTHORIZED_HELP
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Icon.Warning)
+            msg.setWindowTitle("Authorise USB debugging")
+            msg.setText("The controller has not authorised this Mac.")
+            msg.setInformativeText(UNAUTHORIZED_HELP)
+            msg.setStandardButtons(QMessageBox.StandardButton.Ok)
+            msg.exec()
+            return
+
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Icon.Information)
         if sys.platform == 'win32':
@@ -748,7 +791,8 @@ class MainWindow(QMainWindow):
 
     def _on_connect(self):
         device_info = self._port_combo.currentData()  # None or dict
-        if isinstance(device_info, dict) and device_info.get('type') == 'usb_zadig':
+        if isinstance(device_info, dict) and device_info.get('type') in (
+                'usb_zadig', 'adb_unauthorized'):
             self._show_zadig_instructions()
             return
         if self.on_connect_clicked:

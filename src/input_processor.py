@@ -214,8 +214,12 @@ class InputProcessor:
         result['left_trigger'] = self._compute_trigger(self.trigger_lt_axis, normalized)
         result['right_trigger'] = self._compute_trigger(self.trigger_rt_axis, normalized)
 
-        # Hardware buttons from RC (passed through from parser)
-        for btn in ('c1', 'c2', 'photo', 'video', 'fn'):
+        # Hardware buttons from RC (passed through from parser/transport).
+        # The last six only exist on smart controllers read over ADB; they stay
+        # False on the DUML path, and c1/c2/fn are the reverse.
+        for btn in ('c1', 'c2', 'photo', 'video', 'fn',
+                    'stick_press', 'side_round', 'side_arrow',
+                    'hat_up', 'hat_down', 'hat_left', 'hat_right'):
             result[btn] = raw_data.get(btn, False)
         result['btn_raw'] = raw_data.get('btn_raw', 0)
 
