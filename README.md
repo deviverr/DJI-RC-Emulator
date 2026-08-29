@@ -16,6 +16,7 @@
   <a href="https://ko-fi.com/deviver"><img src="https://img.shields.io/badge/Ko--fi-Support%20deviver-ff5e5b?logo=ko-fi&logoColor=white" alt="Support on Ko-fi"></a>
   <a href="https://github.com/deviverr/DJI-RC-Emulator/releases"><img src="https://img.shields.io/github/v/release/deviverr/DJI-RC-Emulator?color=44aaff&label=Download" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4?logo=windows" alt="Windows">
+  <img src="https://img.shields.io/badge/platform-macOS%2011%2B-000000?logo=apple" alt="macOS">
 </p>
 
 ---
@@ -47,17 +48,36 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 
 ## Requirements
 
-1. **Windows 10/11** (ViGEm is Windows-only)
-2. **Python 3.10+** — [python.org/downloads](https://www.python.org/downloads/)
-3. **ViGEm Bus Driver** — **REQUIRED** for virtual gamepad
+### Windows 10/11
+
+1. **Python 3.10+** — [python.org/downloads](https://www.python.org/downloads/)
+2. **ViGEm Bus Driver** — **REQUIRED** for virtual gamepad
    - Download from: [github.com/nefarius/ViGEmBus/releases](https://github.com/nefarius/ViGEmBus/releases)
    - Install `ViGEmBus_Setup_x64.msi`
    - Reboot after install
-4. **DJI RC controller** connected via USB-C (bottom port)
+3. **DJI RC controller** connected via USB-C (bottom port)
+
+### macOS 11+
+
+1. **Python 3.10+** — [python.org/downloads](https://www.python.org/downloads/) or `brew install python`
+2. **libusb** — `brew install libusb` (a copy is also bundled with the `libusb`
+   pip package, so this is only a fallback)
+3. **DJI RC controller** connected via USB-C (bottom port)
+4. No driver install is needed — the DUML interface is vendor-specific, so
+   libusb claims it directly. There is no Zadig step and no kext.
+
+> **Virtual gamepad on macOS:** macOS has no ViGEm. The app publishes a virtual
+> HID gamepad through `IOHIDUserDevice` instead, which macOS only grants to apps
+> code-signed with the `com.apple.developer.hid.virtual.device` entitlement.
+> Without that entitlement the RC still connects and every stick, button and
+> tuning feature works — you just get a live monitor rather than a gamepad games
+> can see. Full details and signing steps: [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 ---
 
 ## Installation
+
+### Windows
 
 ```bash
 # 1. Install ViGEm Bus Driver first (see link above)
@@ -73,6 +93,21 @@ python main.py
 ```
 
 Or use `setup_and_run.bat` for automatic dependency installation on first run.
+
+### macOS / Linux
+
+```bash
+# One command — creates a venv, installs dependencies, launches the app
+./setup_and_run.sh
+```
+
+Or manually:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python main.py
+```
 
 ---
 
@@ -97,6 +132,7 @@ Or use `setup_and_run.bat` for automatic dependency installation on first run.
 | DJI RC-N2 | Should work (same protocol) |
 | DJI RC 2 | Should work (same protocol) |
 | DJI RC Pro | Untested |
+| DJI RC Pro 2 | Untested |
 
 ---
 
@@ -105,23 +141,45 @@ Or use `setup_and_run.bat` for automatic dependency installation on first run.
 ```bash
 pip install pyinstaller
 pyinstaller DJI_RC_Emulator.spec --noconfirm
-# Or run build.bat
+# Windows: build.bat     macOS / Linux: ./build.sh
 ```
 
-Output: `dist/DJI RC Emulator/DJI RC Emulator.exe`
+Output:
+
+| Platform | Path |
+|----------|------|
+| Windows | `dist/DJI RC Emulator/DJI RC Emulator.exe` |
+| macOS | `dist/DJI RC Emulator.app` |
+| Linux | `dist/DJI RC Emulator/` |
+
+To sign a macOS build with the virtual-HID entitlement:
+
+```bash
+export CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export ENTITLEMENTS_FILE="packaging/entitlements.plist"
+./build.sh
+```
 
 ---
 
 ## Troubleshooting
 
-### "ViGEm not available" error
+### "ViGEm not available" error (Windows)
 - Install ViGEm Bus Driver from [github.com/nefarius/ViGEmBus/releases](https://github.com/nefarius/ViGEmBus/releases)
 - Reboot after installing
 
+### "Unavailable — visualiser only" (macOS)
+- Expected unless the app is signed with the virtual-HID entitlement
+- The RC connection, stick visualiser and all tuning still work
+- See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md)
+
 ### RC not detected
 - USB-C must be in the **bottom port** (not top/side)
-- Check Device Manager for "DJI USB VCOM" ports
-- For RM330/RC2: install WinUSB driver via Zadig when prompted
+- Windows: check Device Manager for "DJI USB VCOM" ports; for RM330/RC2 install
+  the WinUSB driver via Zadig when prompted
+- macOS: run `system_profiler SPUSBDataType | grep -i dji` to confirm the RC
+  enumerates, then quit DJI Assistant 2 / Virtual Flight and any `adb` server
+  (`adb kill-server`) — they hold the interface open
 
 ### Sticks not responding
 - Click "Connect" and check for green status
@@ -132,7 +190,8 @@ Output: `dist/DJI RC Emulator/DJI RC Emulator.exe`
 ## Credits
 
 - Protocol based on [DJI_RC-N1_SIMULATOR_FLY_DCL](https://github.com/) by Ivan Yakymenko
-- Virtual gamepad via [ViGEm](https://vigem.org/) and [vgamepad](https://pypi.org/project/vgamepad/)
+- Virtual gamepad via [ViGEm](https://vigem.org/) and [vgamepad](https://pypi.org/project/vgamepad/) on Windows
+- Virtual gamepad via `IOHIDUserDevice` (IOKit) on macOS
 
 ---
 

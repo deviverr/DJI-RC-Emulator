@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+      Lets the app publish a virtual HID gamepad through IOHIDUserDevice.
+      Apple must grant this entitlement for your team before a signed build
+      will actually receive a device. See docs/MACOS_GAMEPAD.md.
+    -->
+    <key>com.apple.developer.hid.virtual.device</key>
+    <true/>
+</dict>
+</plist>

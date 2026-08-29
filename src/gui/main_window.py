@@ -2,6 +2,8 @@
 Main application window for DJI RC Emulator.
 Shows connection status, stick visualizers, axis values, and settings access.
 """
+import sys
+
 from PySide6.QtCore import Qt, QTimer, Signal, Slot, QRectF
 from PySide6.QtGui import QFont, QColor, QIcon, QPainter, QPen, QBrush
 from PySide6.QtWidgets import (
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.version import __version__, __app_name__, __author__, __website__, __kofi__, __description__
+from src.gui import UI_FONT_FAMILY
 from src.gui.stick_widget import StickWidget
 from src.rc_connection import list_all_ports, scan_all_devices
 from src.usb_transport import is_usb_available
@@ -87,7 +90,7 @@ class LEDIndicator(QWidget):
         painter.setBrush(QBrush(color))
         painter.drawEllipse(2, 4, 10, 10)
         painter.setPen(QColor(160, 160, 170) if not self._active else QColor(240, 240, 250))
-        painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+        painter.setFont(QFont(UI_FONT_FAMILY, 7, QFont.Weight.Bold))
         painter.drawText(QRectF(14, 0, 36, 20), Qt.AlignmentFlag.AlignVCenter, self._label)
         painter.end()
 
@@ -148,7 +151,6 @@ class MainWindow(QMainWindow):
             }
             QWidget {
                 color: #d0d0d8;
-                font-family: 'Segoe UI', sans-serif;
             }
             QGroupBox {
                 background-color: #22222a;
@@ -215,7 +217,7 @@ class MainWindow(QMainWindow):
                 selection-background-color: #2d5aa0;
             }
             QLabel#valueLabel {
-                font-family: 'Consolas', monospace;
+                font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
                 font-size: 12px;
                 color: #b0b0c0;
                 background-color: #22222a;
@@ -233,7 +235,7 @@ class MainWindow(QMainWindow):
                 color: #e0e0e8;
             }
             QLabel#statsLabel {
-                font-family: 'Consolas', monospace;
+                font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
                 font-size: 10px;
                 color: #808090;
             }
@@ -318,6 +320,9 @@ class MainWindow(QMainWindow):
         zadig_layout = QHBoxLayout(self._zadig_banner)
         zadig_layout.setContentsMargins(10, 6, 10, 6)
         zadig_text = QLabel(
+            "DJI RC detected via USB but the DUML interface can't be claimed.  "
+            "Click 'Setup Driver' for instructions."
+            if sys.platform != 'win32' else
             "DJI RC detected via USB but needs WinUSB driver.  "
             "Click 'Setup Driver' for instructions."
         )
@@ -595,7 +600,8 @@ class MainWindow(QMainWindow):
                 self._port_combo.addItem(display, data)
             elif dev['type'] == 'usb':
                 if dev.get('needs_zadig'):
-                    display = f"\u26A0 {dev['description']} (USB \u2014 needs driver setup)"
+                    label = "needs WinUSB driver" if sys.platform == 'win32' else "can't claim interface"
+                    display = f"\u26A0 {dev['description']} (USB \u2014 {label})"
                     data = {"type": "usb_zadig", "pid": dev['pid']}
                     has_zadig_device = True
                 else:
@@ -618,27 +624,56 @@ class MainWindow(QMainWindow):
         self._port_combo.blockSignals(False)
 
     def _show_zadig_instructions(self):
-        """Show Zadig driver installation instructions."""
+        """Show platform-appropriate instructions for an unclaimable RC."""
         msg = QMessageBox(self)
-        msg.setWindowTitle("WinUSB Driver Setup — Zadig")
         msg.setIcon(QMessageBox.Icon.Information)
-        msg.setText(
-            "Your DJI RC is detected but needs the WinUSB driver to communicate.\n"
-            "This is a one-time setup step."
-        )
-        msg.setInformativeText(
-            "Steps:\n\n"
-            "1. Download Zadig from: https://zadig.akeo.ie/\n\n"
-            "2. Run Zadig as Administrator\n\n"
-            "3. Menu: Options \u2192 List All Devices\n\n"
-            "4. In the dropdown, select:\n"
-            "   'BULK Interface (Interface 1)' or '1023_MI01'\n"
-            "   (Make sure it says Interface 1, NOT Interface 0 or 2)\n\n"
-            "5. Set the target driver (right side) to 'WinUSB'\n\n"
-            "6. Click 'Replace Driver' and wait for it to finish\n\n"
-            "7. Unplug and replug the RC\n\n"
-            "8. Click 'Scan' in this app to re-detect the device"
-        )
+        if sys.platform == 'win32':
+            msg.setWindowTitle("WinUSB Driver Setup \u2014 Zadig")
+            msg.setText(
+                "Your DJI RC is detected but needs the WinUSB driver to communicate.\n"
+                "This is a one-time setup step."
+            )
+            msg.setInformativeText(
+                "Steps:\n\n"
+                "1. Download Zadig from: https://zadig.akeo.ie/\n\n"
+                "2. Run Zadig as Administrator\n\n"
+                "3. Menu: Options \u2192 List All Devices\n\n"
+                "4. In the dropdown, select:\n"
+                "   'BULK Interface (Interface 1)' or '1023_MI01'\n"
+                "   (Make sure it says Interface 1, NOT Interface 0 or 2)\n\n"
+                "5. Set the target driver (right side) to 'WinUSB'\n\n"
+                "6. Click 'Replace Driver' and wait for it to finish\n\n"
+                "7. Unplug and replug the RC\n\n"
+                "8. Click 'Scan' in this app to re-detect the device"
+            )
+        elif sys.platform == 'darwin':
+            msg.setWindowTitle("USB Interface Busy")
+            msg.setText(
+                "Your DJI RC is detected but the DUML interface can't be claimed.\n"
+                "macOS needs no driver install \u2014 something else is holding it."
+            )
+            msg.setInformativeText(
+                "Try, in order:\n\n"
+                "1. Quit DJI Assistant 2, DJI Virtual Flight and Android File Transfer\n\n"
+                "2. Stop any ADB server:  adb kill-server\n\n"
+                "3. Unplug and replug the USB-C cable (bottom port on the RC)\n\n"
+                "4. On the RC screen, accept the USB connection prompt if one appears\n\n"
+                "5. Click 'Scan' in this app to re-detect the device\n\n"
+                "6. If it still fails, launch the app from Terminal with sudo to "
+                "confirm it is a permissions problem"
+            )
+        else:
+            msg.setWindowTitle("USB Permissions")
+            msg.setText(
+                "Your DJI RC is detected but the DUML interface can't be claimed."
+            )
+            msg.setInformativeText(
+                "Add a udev rule so your user can access the device:\n\n"
+                '  SUBSYSTEM=="usb", ATTR{idVendor}=="2ca3", MODE="0666"\n\n'
+                "Save it as /etc/udev/rules.d/99-dji.rules, then run:\n"
+                "  sudo udevadm control --reload-rules && sudo udevadm trigger\n\n"
+                "Replug the RC and click 'Scan'."
+            )
         msg.setStandardButtons(QMessageBox.StandardButton.Ok)
         msg.exec()
 
@@ -673,7 +708,8 @@ class MainWindow(QMainWindow):
             f"Website: {__website__}\n"
             f"Support: {__kofi__}\n\n"
             "Protocol based on DJI_RC-N1_SIMULATOR_FLY_DCL by Ivan Yakymenko.\n"
-            "Virtual gamepad via ViGEm and vgamepad."
+            + ("Virtual gamepad via ViGEm and vgamepad." if sys.platform == 'win32'
+               else "Virtual gamepad via IOHIDUserDevice (IOKit).")
         )
         msg.setStandardButtons(QMessageBox.StandardButton.Ok)
         msg.exec()

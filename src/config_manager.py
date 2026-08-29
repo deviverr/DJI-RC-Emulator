@@ -5,6 +5,7 @@ Loads/saves settings as JSON. Provides defaults for all values.
 import json
 import logging
 import os
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,29 @@ DEFAULT_CONFIG = {
 }
 
 
+APP_DIR_NAME = "DJI RC Emulator"
+
+
+def user_data_dir() -> str:
+    """
+    Per-user writable directory for config and state.
+
+    macOS   : ~/Library/Application Support/DJI RC Emulator
+    Windows : %APPDATA%\\DJI RC Emulator
+    other   : $XDG_CONFIG_HOME/dji-rc-emulator (or ~/.config/...)
+
+    App bundles on macOS are read-only, so state can't live next to the binary.
+    """
+    if sys.platform == 'darwin':
+        base = os.path.expanduser("~/Library/Application Support")
+    elif sys.platform == 'win32':
+        base = os.environ.get('APPDATA') or os.path.expanduser("~")
+    else:
+        base = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser("~/.config")
+        return os.path.join(base, "dji-rc-emulator")
+    return os.path.join(base, APP_DIR_NAME)
+
+
 def deep_merge(base: dict, override: dict) -> dict:
     """Recursively merge override into base, returning a new dict."""
     result = dict(base)
@@ -72,9 +96,14 @@ class ConfigManager:
 
     def __init__(self, config_path: str = None):
         if config_path is None:
-            # Default config path next to the main script
+            # Prefer an existing config.json next to the source tree (dev/portable
+            # use), otherwise fall back to the per-user data directory.
             app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            config_path = os.path.join(app_dir, "config.json")
+            local_path = os.path.join(app_dir, "config.json")
+            if os.path.exists(local_path) and not getattr(sys, 'frozen', False):
+                config_path = local_path
+            else:
+                config_path = os.path.join(user_data_dir(), "config.json")
         self._path = config_path
         self._config = dict(DEFAULT_CONFIG)
 

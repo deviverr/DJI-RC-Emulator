@@ -8,15 +8,16 @@ import os
 import logging
 
 from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtCore import QTimer
 
 from src.version import __version__, __app_name__
 from src.config_manager import ConfigManager
 from src.rc_connection import RCConnection
 from src.input_processor import InputProcessor
-from src.gamepad import VirtualGamepad, VGAMEPAD_AVAILABLE
+from src.gamepad import VirtualGamepad, GAMEPAD_AVAILABLE, BACKEND, unavailable_message
 from src.usb_transport import load_custom_pids
+from src.gui import UI_FONT_FAMILY
 from src.gui.main_window import MainWindow
 from src.gui.settings_dialog import SettingsDialog
 from src.gui.setup_wizard import (
@@ -59,18 +60,25 @@ class Application:
         self._icon_path: str | None = None
 
     def run(self) -> int:
-        # Set Windows App User Model ID so the taskbar shows the correct icon
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                'deviver.DJIRCEmulator.1'
-            )
-        except Exception:
-            pass
+        # Windows: set the App User Model ID so the taskbar shows the correct icon
+        if sys.platform == 'win32':
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                    'deviver.DJIRCEmulator.1'
+                )
+            except Exception:
+                pass
+
+        # macOS: name the process so the menu bar shows the app name, not "Python"
+        if sys.platform == 'darwin':
+            os.environ.setdefault('QT_MAC_WANTS_LAYER', '1')
 
         app = QApplication(sys.argv)
         app.setApplicationName(__app_name__)
         app.setApplicationVersion(__version__)
+        # Use the platform's native UI font rather than hard-coding Segoe UI
+        app.setFont(QFont(UI_FONT_FAMILY))
 
         # Set application icon (prefer PNG — more reliable with Qt)
         if getattr(sys, 'frozen', False):
@@ -117,15 +125,19 @@ class Application:
         self.gamepad.on_error = self._on_error
 
         # Initialize virtual gamepad
-        if not VGAMEPAD_AVAILABLE:
-            self.window.set_gamepad_status("MISSING: Install ViGEm")
-            self.window.set_statusbar(
-                "ViGEm Bus Driver not found — install from github.com/nefarius/ViGEmBus/releases"
-            )
+        if not GAMEPAD_AVAILABLE:
+            if sys.platform == 'win32':
+                self.window.set_gamepad_status("MISSING: Install ViGEm")
+            else:
+                self.window.set_gamepad_status("Unavailable — visualiser only")
+            self.window.set_statusbar(unavailable_message())
         elif self.gamepad.initialize():
-            self.window.set_gamepad_status("Xbox 360 Controller ready")
+            if BACKEND == "vigem":
+                self.window.set_gamepad_status("Xbox 360 Controller ready")
+            else:
+                self.window.set_gamepad_status("Virtual HID gamepad ready")
         else:
-            self.window.set_gamepad_status("Failed to initialize")
+            self.window.set_gamepad_status("Unavailable — visualiser only")
 
         # Stats timer — update stats bar once per second
         self._stats_timer = QTimer()

@@ -1,10 +1,17 @@
 """
-Virtual Xbox 360 gamepad manager using vgamepad (ViGEm).
-Receives processed stick/button values and feeds them to the virtual controller.
+Virtual gamepad manager with a pluggable platform backend.
+
+  Windows : vgamepad / ViGEm  -> virtual Xbox 360 controller
+  macOS   : IOHIDUserDevice   -> virtual HID gamepad (see gamepad_macos.py)
+  other   : unavailable       -> app still runs as a stick visualiser
+
+Receives processed stick/button values and feeds them to the active backend.
 """
 import logging
+import sys
 import time
 
+# --- Windows backend: vgamepad / ViGEm -------------------------------------
 try:
     import vgamepad as vg
     VGAMEPAD_AVAILABLE = True
@@ -13,6 +20,26 @@ except ImportError:
 except Exception:
     # ViGEm bus driver not installed
     VGAMEPAD_AVAILABLE = False
+
+# --- macOS backend: IOHIDUserDevice ----------------------------------------
+try:
+    from src.gamepad_macos import MacVirtualGamepad, BUTTON_BITS, MACOS_AVAILABLE
+except Exception:  # pragma: no cover - import guard
+    MacVirtualGamepad = None
+    BUTTON_BITS = {}
+    MACOS_AVAILABLE = False
+
+# Name of the backend that will be used on this platform:
+# "vigem", "machid" or "" when no virtual gamepad is possible.
+if sys.platform == 'win32' and VGAMEPAD_AVAILABLE:
+    BACKEND = "vigem"
+elif sys.platform == 'darwin' and MACOS_AVAILABLE and MacVirtualGamepad is not None:
+    BACKEND = "machid"
+else:
+    BACKEND = ""
+
+# Kept for backwards compatibility with existing imports (main.py, wizard).
+GAMEPAD_AVAILABLE = bool(BACKEND)
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +73,24 @@ RC_BUTTON_SOURCES = [
     'scroll_up',      # Scroll wheel up
     'scroll_down',    # Scroll wheel down
 ]
+
+
+def unavailable_message() -> str:
+    """Explain why no virtual gamepad can be created on this platform."""
+    if sys.platform == 'win32':
+        return (
+            "vgamepad not available. Install the ViGEm Bus Driver from "
+            "https://github.com/nefarius/ViGEmBus/releases and run: pip install vgamepad"
+        )
+    if sys.platform == 'darwin':
+        return (
+            "Virtual gamepad backend unavailable on this macOS build. "
+            "The RC will still connect and the stick visualiser will work."
+        )
+    return (
+        "No virtual gamepad backend for this platform. "
+        "The RC will still connect and the stick visualiser will work."
+    )
 
 
 def get_vigem_button(name: str):
@@ -88,85 +133,122 @@ class VirtualGamepad:
 
     @property
     def is_available(self) -> bool:
-        return VGAMEPAD_AVAILABLE
+        return GAMEPAD_AVAILABLE
+
+    @property
+    def backend(self) -> str:
+        """Active backend name: "vigem", "machid" or "" when unavailable."""
+        return BACKEND
 
     @property
     def is_initialized(self) -> bool:
         return self._initialized
 
     def initialize(self) -> bool:
-        """Create the virtual gamepad. Returns True on success."""
-        if not VGAMEPAD_AVAILABLE:
+        """Create the virtual gamepad using this platform's backend."""
+        if not GAMEPAD_AVAILABLE:
             if self.on_error:
-                self.on_error(
-                    "vgamepad not available. Please install ViGEm Bus Driver "
-                    "from https://github.com/nefarius/ViGEmBus/releases "
-                    "and run: pip install vgamepad"
-                )
+                self.on_error(unavailable_message())
             return False
 
         try:
-            self._gamepad = vg.VX360Gamepad()
-            self._gamepad.reset()
-            self._gamepad.update()
-            time.sleep(0.5)  # Allow Windows to recognize the device
+            if BACKEND == "vigem":
+                self._gamepad = vg.VX360Gamepad()
+                self._gamepad.reset()
+                self._gamepad.update()
+                time.sleep(0.5)  # Allow Windows to recognize the device
+                logger.info("Virtual Xbox 360 gamepad created (ViGEm)")
+            else:
+                self._gamepad = MacVirtualGamepad()
+                self._gamepad.open()
+                logger.info("Virtual HID gamepad created (IOHIDUserDevice)")
             self._initialized = True
-            logger.info("Virtual Xbox 360 gamepad created")
             return True
         except Exception as e:
+            self._gamepad = None
             if self.on_error:
                 self.on_error(f"Failed to create virtual gamepad: {e}")
             return False
 
     def stop(self):
-        """Reset the controller on shutdown."""
-        if self._gamepad:
-            try:
+        """Reset / tear down the controller on shutdown."""
+        if not self._gamepad:
+            return
+        try:
+            if BACKEND == "vigem":
                 self._gamepad.reset()
                 self._gamepad.update()
-            except Exception:
-                pass
+            else:
+                self._gamepad.close()
+        except Exception:
+            pass
+        self._initialized = False
 
     def push(self, processed: dict):
         """
-        Set axes + buttons from processed RC data and push to ViGEm immediately.
+        Set axes + buttons from processed RC data and push to the backend.
 
         Called directly from the RC data callback — no threading, no locks.
         """
         if not self._initialized or not self._gamepad:
             return
         try:
-            # Axes
-            self._gamepad.left_joystick(
-                processed.get('gamepad_left_x', 0),
-                processed.get('gamepad_left_y', 0),
-            )
-            self._gamepad.right_joystick(
-                processed.get('gamepad_right_x', 0),
-                processed.get('gamepad_right_y', 0),
-            )
-            self._gamepad.left_trigger(
-                max(0, min(255, processed.get('left_trigger', 0)))
-            )
-            self._gamepad.right_trigger(
-                max(0, min(255, processed.get('right_trigger', 0)))
-            )
-
-            # Buttons: release all, then press active ones
-            for xbox_name in XBOX_BUTTONS:
-                btn = get_vigem_button(xbox_name)
-                if btn is not None:
-                    self._gamepad.release_button(btn)
-
-            for rc_source, xbox_name in self.button_map.items():
-                if processed.get(rc_source, False):
-                    btn = get_vigem_button(xbox_name)
-                    if btn is not None:
-                        self._gamepad.press_button(btn)
-
-            self._gamepad.update()
+            if BACKEND == "vigem":
+                self._push_vigem(processed)
+            else:
+                self._push_machid(processed)
         except Exception as e:
             logger.error("Gamepad push error: %s", e)
+
+    def _push_vigem(self, processed: dict):
+        """Windows path — ViGEm virtual Xbox 360 controller."""
+        self._gamepad.left_joystick(
+            processed.get('gamepad_left_x', 0),
+            processed.get('gamepad_left_y', 0),
+        )
+        self._gamepad.right_joystick(
+            processed.get('gamepad_right_x', 0),
+            processed.get('gamepad_right_y', 0),
+        )
+        self._gamepad.left_trigger(
+            max(0, min(255, processed.get('left_trigger', 0)))
+        )
+        self._gamepad.right_trigger(
+            max(0, min(255, processed.get('right_trigger', 0)))
+        )
+
+        # Buttons: release all, then press active ones
+        for xbox_name in XBOX_BUTTONS:
+            btn = get_vigem_button(xbox_name)
+            if btn is not None:
+                self._gamepad.release_button(btn)
+
+        for rc_source, xbox_name in self.button_map.items():
+            if processed.get(rc_source, False):
+                btn = get_vigem_button(xbox_name)
+                if btn is not None:
+                    self._gamepad.press_button(btn)
+
+        self._gamepad.update()
+
+    def _push_machid(self, processed: dict):
+        """macOS path — one HID input report per update."""
+        buttons = 0
+        for rc_source, xbox_name in self.button_map.items():
+            if processed.get(rc_source, False):
+                bit = BUTTON_BITS.get(xbox_name)
+                if bit is not None:
+                    buttons |= 1 << bit
+
+        self._gamepad.send(
+            processed.get('gamepad_left_x', 0),
+            processed.get('gamepad_left_y', 0),
+            processed.get('gamepad_right_x', 0),
+            processed.get('gamepad_right_y', 0),
+            processed.get('left_trigger', 0),
+            processed.get('right_trigger', 0),
+            buttons,
+        )
 
     def load_from_config(self, config: dict):
         """Load button mapping from config (merges with defaults so scroll etc. aren't lost)."""

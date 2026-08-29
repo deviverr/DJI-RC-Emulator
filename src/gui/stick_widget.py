@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt, QPointF, QRectF
 from PySide6.QtGui import QPainter, QPen, QBrush, QColor, QFont, QRadialGradient
 from PySide6.QtWidgets import QWidget, QSizePolicy
 
+from src.gui import UI_FONT_FAMILY, MONO_FONT_FAMILY
+
 
 class StickWidget(QWidget):
     """
@@ -157,13 +159,13 @@ class StickWidget(QWidget):
         painter.drawEllipse(QPointF(dot_x - 2, dot_y - 2), 3, 3)
 
         # Label
-        font = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        font = QFont(UI_FONT_FAMILY, 9, QFont.Weight.Bold)
         painter.setFont(font)
         painter.setPen(self._text_color)
         painter.drawText(QRectF(0, 2, w, pad_top), Qt.AlignmentFlag.AlignCenter, self._label)
 
         # Values
-        font_small = QFont("Consolas", 8)
+        font_small = QFont(MONO_FONT_FAMILY, 8)
         painter.setFont(font_small)
         painter.setPen(self._value_color)
         val_text = f"X:{self._x:+.2f}  Y:{self._y:+.2f}"

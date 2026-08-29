@@ -37,6 +37,19 @@ def _icon_pixmap(size: int = 64) -> QPixmap | None:
     return None
 
 
+def _open_url(url: str):
+    """Open a URL in the default browser — works on Windows, macOS and Linux."""
+    try:
+        if sys.platform == 'win32':
+            os.startfile(url)  # noqa: S606 - Windows only
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', url])
+        else:
+            subprocess.Popen(['xdg-open', url])
+    except Exception:
+        pass
+
+
 def _card(title: str, body: str, highlight_color: str = "#44aaff") -> QFrame:
     """Create a styled tutorial card widget."""
     frame = QFrame()
@@ -69,7 +82,7 @@ class SetupWizard(QDialog):
         self.setMinimumSize(560, 480)
         self.setStyleSheet("""
             QDialog { background-color: #1a1a20; }
-            QLabel { color: #d0d0d8; font-family: 'Segoe UI', sans-serif; }
+            QLabel { color: #d0d0d8; }
             QPushButton {
                 background-color: #2d5aa0; border: none; border-radius: 6px;
                 color: white; padding: 10px 28px; font-weight: bold; font-size: 12px;
@@ -196,36 +209,55 @@ class SetupWizard(QDialog):
         title.setStyleSheet("font-size: 18px; font-weight: bold; color: #e0e0e8;")
         layout.addWidget(title)
 
-        # ViGEm
-        vigem_ok = not self._missing.get('vigem')
-        status = "✅ Installed" if vigem_ok else "❌ Not found"
-        color = "#44cc44" if vigem_ok else "#ff6666"
-        vigem_card = _card(
-            f"ViGEm Bus Driver — {status}",
-            "Required for virtual Xbox 360 gamepad emulation.\n\n"
-            "Download from: github.com/nefarius/ViGEmBus/releases\n"
-            "Install ViGEmBus_Setup_x64.msi and reboot.",
-            color
-        )
-        layout.addWidget(vigem_card)
+        # Virtual gamepad backend — platform specific
+        if sys.platform == 'win32':
+            vigem_ok = not self._missing.get('vigem')
+            status = "✅ Installed" if vigem_ok else "❌ Not found"
+            color = "#44cc44" if vigem_ok else "#ff6666"
+            layout.addWidget(_card(
+                f"ViGEm Bus Driver — {status}",
+                "Required for virtual Xbox 360 gamepad emulation.\n\n"
+                "Download from: github.com/nefarius/ViGEmBus/releases\n"
+                "Install ViGEmBus_Setup_x64.msi and reboot.",
+                color
+            ))
 
-        if not vigem_ok:
-            btn_layout = QHBoxLayout()
-            btn_layout.addStretch()
+            if not vigem_ok:
+                btn_layout = QHBoxLayout()
+                btn_layout.addStretch()
 
-            # Check for bundled ViGEm installer
-            vigem_msi = os.path.join(_get_icon_dir(), "ViGEmBus_Setup_x64.msi")
-            if os.path.exists(vigem_msi):
-                install_vigem_btn = QPushButton("Install ViGEm Driver")
-                install_vigem_btn.setObjectName("installBtn")
-                install_vigem_btn.clicked.connect(lambda: self._run_vigem_installer(vigem_msi))
-                btn_layout.addWidget(install_vigem_btn)
+                # Check for bundled ViGEm installer
+                vigem_msi = os.path.join(_get_icon_dir(), "ViGEmBus_Setup_x64.msi")
+                if os.path.exists(vigem_msi):
+                    install_vigem_btn = QPushButton("Install ViGEm Driver")
+                    install_vigem_btn.setObjectName("installBtn")
+                    install_vigem_btn.clicked.connect(lambda: self._run_vigem_installer(vigem_msi))
+                    btn_layout.addWidget(install_vigem_btn)
 
-            open_btn = QPushButton("Open ViGEm Download Page")
-            open_btn.setObjectName("installBtn")
-            open_btn.clicked.connect(lambda: os.startfile("https://github.com/nefarius/ViGEmBus/releases"))
-            btn_layout.addWidget(open_btn)
-            layout.addLayout(btn_layout)
+                open_btn = QPushButton("Open ViGEm Download Page")
+                open_btn.setObjectName("installBtn")
+                open_btn.clicked.connect(
+                    lambda: _open_url("https://github.com/nefarius/ViGEmBus/releases")
+                )
+                btn_layout.addWidget(open_btn)
+                layout.addLayout(btn_layout)
+        elif sys.platform == 'darwin':
+            hid_ok = not self._missing.get('virtual_hid')
+            status = "✅ Available" if hid_ok else "⚠️ Not entitled"
+            color = "#44cc44" if hid_ok else "#ffaa44"
+            layout.addWidget(_card(
+                f"Virtual HID Gamepad — {status}",
+                "macOS has no ViGEm. This app publishes a virtual gamepad through "
+                "IOHIDUserDevice instead.\n\n"
+                + ("The virtual gamepad can be created — games will see an "
+                   "'DJI RC Virtual Gamepad' controller."
+                   if hid_ok else
+                   "macOS only grants virtual HID devices to apps signed with the "
+                   "com.apple.developer.hid.virtual.device entitlement. Without it "
+                   "the RC still connects and the stick visualiser works, but no "
+                   "gamepad is exposed to games. See docs/MACOS_GAMEPAD.md."),
+                color
+            ))
 
         # Python packages
         pkgs_ok = not self._missing.get('packages')
@@ -233,7 +265,8 @@ class SetupWizard(QDialog):
         color = "#44cc44" if pkgs_ok else "#ffaa44"
         pkg_card = _card(
             f"Python Packages — {status}",
-            "PySide6, vgamepad, pyserial, pyusb, libusb\n\n"
+            ("PySide6, vgamepad, pyserial, pyusb, libusb" if sys.platform == 'win32'
+             else "PySide6, pyserial, pyusb, libusb") + "\n\n"
             + ("All dependencies are installed and ready." if pkgs_ok else
                f"Missing: {', '.join(self._missing.get('packages', []))}"),
             color
@@ -250,14 +283,24 @@ class SetupWizard(QDialog):
             btn_layout.addWidget(install_btn)
             layout.addLayout(btn_layout)
 
-        # WinUSB / Zadig
-        layout.addWidget(_card(
-            "🔌  WinUSB Driver (for smart RCs like RM330)",
-            "If you have a DJI RC with a touchscreen (RM330, RC 2), "
-            "you may need to install the WinUSB driver via Zadig.\n\n"
-            "The app will prompt you if this is needed — no action required now.",
-            "#808090"
-        ))
+        # Driver notes — platform specific
+        if sys.platform == 'win32':
+            layout.addWidget(_card(
+                "🔌  WinUSB Driver (for smart RCs like RM330)",
+                "If you have a DJI RC with a touchscreen (RM330, RC 2), "
+                "you may need to install the WinUSB driver via Zadig.\n\n"
+                "The app will prompt you if this is needed — no action required now.",
+                "#808090"
+            ))
+        else:
+            layout.addWidget(_card(
+                "🔌  USB Driver — nothing to install",
+                "The DJI DUML interface is vendor-specific, so libusb can claim it "
+                "directly. No Zadig, no kext, no driver install.\n\n"
+                "If the RC can't be claimed, quit DJI Assistant 2 / Virtual Flight "
+                "and any running adb server, then replug the cable.",
+                "#808090"
+            ))
 
         layout.addStretch()
         return page
@@ -367,13 +410,15 @@ def check_missing_deps() -> dict:
     # In frozen builds, all packages are bundled — skip package check
     if not getattr(sys, 'frozen', False):
         missing_pkgs = []
-        for pkg, import_name in [
+        required = [
             ("PySide6", "PySide6"),
-            ("vgamepad", "vgamepad"),
             ("pyserial", "serial"),
             ("pyusb", "usb"),
             ("libusb", "libusb"),
-        ]:
+        ]
+        if sys.platform == 'win32':
+            required.insert(1, ("vgamepad", "vgamepad"))
+        for pkg, import_name in required:
             try:
                 __import__(import_name)
             except ImportError:
@@ -381,37 +426,48 @@ def check_missing_deps() -> dict:
         if missing_pkgs:
             missing['packages'] = missing_pkgs
 
-    # Check ViGEm — use ctypes probe to avoid triggering vgamepad DLL load issues
-    try:
-        import ctypes
-        ctypes.WinDLL("ViGEmClient.dll")
-    except OSError:
-        # DLL not in PATH, try checking via vgamepad's known path
+    if sys.platform == 'win32':
+        # Check ViGEm — use ctypes probe to avoid triggering vgamepad DLL load issues
         try:
-            import vgamepad
-            gp = vgamepad.VX360Gamepad()
-            del gp
+            import ctypes
+            ctypes.WinDLL("ViGEmClient.dll")
+        except (OSError, AttributeError):
+            # DLL not in PATH, try checking via vgamepad's known path
+            try:
+                import vgamepad
+                gp = vgamepad.VX360Gamepad()
+                del gp
+            except Exception:
+                missing['vigem'] = True
+    elif sys.platform == 'darwin':
+        # Probe whether macOS will actually hand us a virtual HID device
+        try:
+            from src.gamepad_macos import MacVirtualGamepad
+            probe = MacVirtualGamepad("DJI RC Virtual Gamepad (probe)")
+            probe.open()
+            probe.close()
         except Exception:
-            missing['vigem'] = True
+            missing['virtual_hid'] = True
 
     return missing
 
 
-def _app_dir() -> str:
-    """Return the application root directory (handles frozen and dev)."""
-    if getattr(sys, 'frozen', False):
-        return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+def _state_dir() -> str:
+    """Writable directory for the first-run flag (app bundles are read-only)."""
+    from src.config_manager import user_data_dir
+    path = user_data_dir()
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
 def should_show_wizard() -> bool:
     """Check if this is the first run (no .setup_done flag file)."""
-    flag = os.path.join(_app_dir(), ".setup_done")
+    flag = os.path.join(_state_dir(), ".setup_done")
     return not os.path.exists(flag)
 
 
 def mark_setup_done():
     """Mark setup as complete so wizard doesn't show again."""
-    flag = os.path.join(_app_dir(), ".setup_done")
+    flag = os.path.join(_state_dir(), ".setup_done")
     with open(flag, 'w') as f:
         f.write("1")
