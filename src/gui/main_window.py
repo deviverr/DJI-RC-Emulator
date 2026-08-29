@@ -13,10 +13,15 @@ from PySide6.QtWidgets import (
 )
 
 from src.version import __version__, __app_name__, __author__, __website__, __kofi__, __description__
-from src.gui import UI_FONT_FAMILY
+from src.gui import UI_FONT_FAMILY, MONO_FONT_FAMILY
 from src.gui.stick_widget import StickWidget
 from src.rc_connection import list_all_ports, scan_all_devices
 from src.usb_transport import is_usb_available
+
+
+def _mono(stylesheet: str) -> str:
+    """Substitute the platform monospace family into a stylesheet template."""
+    return stylesheet.replace("__MONO_FONT__", MONO_FONT_FAMILY)
 
 
 class StatusIndicator(QWidget):
@@ -145,7 +150,7 @@ class MainWindow(QMainWindow):
         self.on_port_selected = None
 
     def _setup_style(self):
-        self.setStyleSheet("""
+        self.setStyleSheet(_mono("""
             QMainWindow {
                 background-color: #1a1a20;
             }
@@ -217,7 +222,7 @@ class MainWindow(QMainWindow):
                 selection-background-color: #2d5aa0;
             }
             QLabel#valueLabel {
-                font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
+                font-family: __MONO_FONT__;
                 font-size: 12px;
                 color: #b0b0c0;
                 background-color: #22222a;
@@ -235,7 +240,7 @@ class MainWindow(QMainWindow):
                 color: #e0e0e8;
             }
             QLabel#statsLabel {
-                font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
+                font-family: __MONO_FONT__;
                 font-size: 10px;
                 color: #808090;
             }
@@ -245,7 +250,7 @@ class MainWindow(QMainWindow):
                 color: #808090;
                 font-size: 10px;
             }
-        """)
+        """))
 
     def _build_ui(self):
         central = QWidget()
