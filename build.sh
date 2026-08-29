@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Build a standalone bundle with PyInstaller.
+# Build, sign and optionally notarise the app.
+#
 #   macOS -> dist/DJI RC Emulator.app
 #   Linux -> dist/DJI RC Emulator/
 #
-# Optional environment variables (macOS only):
-#   CODESIGN_IDENTITY   Signing identity, e.g. "Developer ID Application: You (TEAMID)"
-#   ENTITLEMENTS_FILE   Entitlements plist, normally packaging/entitlements.plist
+# Environment (macOS):
+#   CODESIGN_IDENTITY  Signing identity. Use a "Developer ID Application: ..."
+#                      identity for distribution outside the App Store.
+#                      Omit for a local ad-hoc build.
+#   NOTARY_PROFILE     notarytool keychain profile name. When set, the signed
+#                      app is zipped, submitted, and the ticket stapled.
 #
-# To ship the virtual gamepad the bundle needs all three of:
-#   - the com.apple.developer.hid.virtual.device entitlement (Apple-granted)
-#   - a provisioning profile carrying it, at packaging/embedded.provisionprofile
-#   - a real signing identity
-# See docs/MACOS_GAMEPAD.md.
+# The virtual gamepad additionally needs the managed entitlement
+# com.apple.developer.hid.virtual.device and a provisioning profile carrying it
+# at packaging/embedded.provisionprofile. See docs/MACOS_GAMEPAD.md.
+#
+# One-time notarytool setup:
+#   xcrun notarytool store-credentials "djirc" \
+#       --apple-id you@example.com --team-id TEAMID --password APP-SPECIFIC-PW
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -35,28 +41,64 @@ APP="dist/DJI RC Emulator.app"
 PROFILE="packaging/embedded.provisionprofile"
 
 # A managed entitlement is only honoured when a matching provisioning profile is
-# embedded in the bundle, so embed it and re-sign over PyInstaller's signature.
+# embedded, so the HID entitlement is only requested when that profile is present.
 if [ -f "$PROFILE" ]; then
     echo "Embedding provisioning profile"
     cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+    ENTITLEMENTS="packaging/entitlements-hid.plist"
+else
+    ENTITLEMENTS="packaging/entitlements.plist"
+    echo "No provisioning profile — building without the virtual-HID entitlement."
+fi
 
-    if [ -n "${CODESIGN_IDENTITY:-}" ]; then
-        codesign --force --deep --timestamp --options runtime \
-            --sign "$CODESIGN_IDENTITY" \
-            ${ENTITLEMENTS_FILE:+--entitlements "$ENTITLEMENTS_FILE"} \
-            "$APP"
-        echo "Re-signed with $CODESIGN_IDENTITY"
-    else
-        echo "CODESIGN_IDENTITY not set — profile embedded but bundle is only ad-hoc signed."
+SIGN_ID="${CODESIGN_IDENTITY:--}"   # "-" means ad-hoc
+
+# Sign nested code first, then the bundle. --deep is deprecated and skips
+# some nested binaries, so walk them explicitly.
+echo "Signing with: $SIGN_ID"
+find "$APP/Contents" \( -name "*.dylib" -o -name "*.so" -o -name "Python3" \) -type f -print0 |
+    while IFS= read -r -d '' lib; do
+        codesign --force --timestamp --options runtime \
+            --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$lib" 2>/dev/null || true
+    done
+
+for fw in "$APP/Contents/Frameworks"/*.framework; do
+    [ -d "$fw" ] || continue
+    codesign --force --timestamp --options runtime \
+        --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$fw" 2>/dev/null || true
+done
+
+codesign --force --timestamp --options runtime \
+    --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP"
+
+echo
+codesign --verify --strict --verbose=2 "$APP" 2>&1 | sed 's/^/  /'
+
+if codesign -d --entitlements - "$APP" 2>&1 | grep -q "hid.virtual.device"; then
+    echo "  entitlement: com.apple.developer.hid.virtual.device present"
+else
+    echo "  entitlement: no virtual-HID entitlement (app runs as a visualiser)"
+fi
+
+# Notarise when asked. Requires a real Developer ID identity, not ad-hoc.
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+    if [ "$SIGN_ID" = "-" ]; then
+        echo
+        echo "Cannot notarise an ad-hoc signed app — set CODESIGN_IDENTITY."
+        exit 1
     fi
+    ZIP="dist/DJI-RC-Emulator.zip"
+    echo
+    echo "Submitting for notarisation..."
+    ditto -c -k --keepParent "$APP" "$ZIP"
+    xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP"
+    xcrun stapler validate "$APP"
+    rm -f "$ZIP"
+    ditto -c -k --keepParent "$APP" "$ZIP"
+    echo "Notarised and stapled: $ZIP"
 fi
 
 echo
 echo "Built: $APP"
-if codesign -d --entitlements - "$APP" 2>&1 | grep -q "hid.virtual.device"; then
-    echo "Entitlement present: com.apple.developer.hid.virtual.device"
-    echo "Verify macOS accepts it:  ./tools/check_virtual_hid.py"
-else
-    echo "No virtual-HID entitlement — the app runs as a stick visualiser."
-    echo "See docs/MACOS_GAMEPAD.md."
-fi
+spctl --assess --type execute --verbose=2 "$APP" 2>&1 | sed 's/^/  gatekeeper: /' || true

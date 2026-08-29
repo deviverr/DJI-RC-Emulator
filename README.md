@@ -166,13 +166,32 @@ Output:
 | macOS | `dist/DJI RC Emulator.app` |
 | Linux | `dist/DJI RC Emulator/` |
 
-To sign a macOS build with the virtual-HID entitlement:
+### Distributing the macOS build
+
+The app is distributed with **Developer ID + notarisation**, not through the App
+Store: the App Store sandbox cannot spawn `adb`, which would drop smart
+controllers to the 1 Hz DUML register.
 
 ```bash
+# One-time notarytool credentials
+xcrun notarytool store-credentials "djirc" \
+    --apple-id you@example.com --team-id TEAMID --password APP-SPECIFIC-PASSWORD
+
+# Sign and notarise
 export CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-export ENTITLEMENTS_FILE="packaging/entitlements.plist"
+export NOTARY_PROFILE="djirc"
 ./build.sh
 ```
+
+`build.sh` signs every nested binary with the hardened runtime, verifies the
+signature, submits for notarisation, staples the ticket and reports the
+Gatekeeper verdict. Without `NOTARY_PROFILE` it stops after signing.
+
+To include the virtual gamepad, drop the provisioning profile carrying
+`com.apple.developer.hid.virtual.device` at
+`packaging/embedded.provisionprofile` first — `build.sh` detects it, embeds it,
+and switches to `packaging/entitlements-hid.plist`. See
+[docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 ---
 

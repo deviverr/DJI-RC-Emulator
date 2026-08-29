@@ -3,11 +3,15 @@
 <plist version="1.0">
 <dict>
     <!--
-      Lets the app publish a virtual HID gamepad through IOHIDUserDevice.
-      Apple must grant this entitlement for your team before a signed build
-      will actually receive a device. See docs/MACOS_GAMEPAD.md.
+      Hardened runtime exceptions required by a PyInstaller bundle:
+      the interpreter loads C extensions and libusb from inside the bundle,
+      which library validation would otherwise reject.
     -->
-    <key>com.apple.developer.hid.virtual.device</key>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
     <true/>
 </dict>
 </plist>
