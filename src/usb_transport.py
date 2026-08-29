@@ -21,6 +21,7 @@ DJI_VENDOR_ID = 0x2CA3
 
 # Known DJI RC product IDs (add more as discovered)
 DJI_PRODUCT_IDS = {
+    0x1021: "DJI RC Pro Enterprise",
     0x1023: "DJI RC (RM330)",
     0x001F: "DJI RC-N1 / RC231",
     0x0036: "DJI RC-N1 (alt)",
