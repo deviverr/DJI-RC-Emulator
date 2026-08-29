@@ -19,6 +19,9 @@ from src.usb_transport import (
     USBBulkTransport, scan_dji_usb_devices, is_usb_available,
     DJI_PRODUCT_IDS,
 )
+from src.adb_transport import (
+    ADBJoystickTransport, scan_adb_devices, is_adb_available,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,22 @@ def scan_all_devices(probe_claim: bool = True) -> list[dict]:
     """
     devices = []
 
+    # ADB joystick devices. Listed first because on smart controllers this is
+    # the only transport that delivers stick data in real time — the DUML
+    # register behind the USB bulk interface refreshes at about 1 Hz.
+    if is_adb_available():
+        for dev in scan_adb_devices():
+            model = dev['model'].replace('_', ' ') or dev['product'] or 'DJI Controller'
+            devices.append({
+                'type': 'adb',
+                'device': f"ADB:{dev['serial']}",
+                'description': f"{model} (real-time)",
+                'serial': dev['serial'],
+                'serial_short': dev['serial'][:10] + ('...' if len(dev['serial']) > 10 else ''),
+                'model': model,
+                'is_dji': True,
+            })
+
     # Serial ports
     for port in serial.tools.list_ports.comports(include_links=True):
         devices.append({
@@ -131,7 +150,8 @@ class RCConnection:
     def __init__(self):
         self._serial: serial.Serial | None = None
         self._usb: USBBulkTransport | None = None
-        self._active_transport: str = ""  # "serial" or "usb"
+        self._adb: ADBJoystickTransport | None = None
+        self._active_transport: str = ""  # "serial", "usb" or "adb"
         self._thread: Thread | None = None
         self._stop_event = Event()
         self._device_override: dict | None = None  # {"type": "serial"/"usb", ...}
@@ -166,6 +186,8 @@ class RCConnection:
             return self._serial.port
         if self._active_transport == "usb" and self._usb and self._usb.is_open:
             return self._usb.port
+        if self._active_transport == "adb" and self._adb and self._adb.is_open:
+            return self._adb.port
         return ""
 
     @property
@@ -239,6 +261,12 @@ class RCConnection:
             except Exception:
                 pass
             self._usb = None
+        if self._adb:
+            try:
+                self._adb.close()
+            except Exception:
+                pass
+            self._adb = None
         self._active_transport = ""
         if self._connected:
             self._connected = False
@@ -292,12 +320,19 @@ class RCConnection:
         override = self._device_override
 
         if override:
-            if override.get('type') == 'usb':
+            if override.get('type') == 'adb':
+                return self._connect_adb(serial=override.get('serial'))
+            elif override.get('type') == 'usb':
                 return self._connect_usb(pid=override.get('pid'))
             elif override.get('type') == 'serial':
                 return self._connect_serial(port=override.get('port'))
 
-        # Auto-detect: try serial first, then USB
+        # Auto-detect. ADB first: on smart controllers it is the only transport
+        # that reports stick movement in real time.
+        if is_adb_available() and scan_adb_devices():
+            if self._connect_adb(serial=None):
+                return True
+
         serial_port = find_dji_port()
         if serial_port:
             return self._connect_serial(port=serial_port)
@@ -389,6 +424,43 @@ class RCConnection:
             self._usb = None
             return False
 
+    def _connect_adb(self, serial: str | None = None) -> bool:
+        """Connect to the controller's joystick node over ADB."""
+        try:
+            self._adb = ADBJoystickTransport()
+            self._adb.on_data = self._fire_stick_data
+            self._adb.on_error = self._fire_error
+            self._adb.open(serial=serial)
+
+            self._active_transport = "adb"
+            self._connected = True
+            self._connect_time = time.time()
+            self._last_stats_time = self._connect_time
+            self._last_stats_count = 0
+            self._packet_count = 0
+            self._model_name = self._adb.model_name
+            self._fire_connection_changed(True, self._adb.port)
+            return True
+
+        except ConnectionError as e:
+            self._fire_error(str(e))
+            self._adb = None
+            return False
+        except Exception as e:
+            self._fire_error(f"ADB connection error: {e}")
+            self._adb = None
+            return False
+
+    def _wait_loop_adb(self):
+        """
+        ADB transport is event-driven: the reader thread fires on_data itself,
+        so this only watches for the stream dying.
+        """
+        while not self._stop_event.is_set():
+            if not self._adb or not self._adb.is_open:
+                raise OSError("ADB joystick stream stopped")
+            self._stop_event.wait(0.25)
+
     def _run(self):
         """Main connection loop: connect, poll, reconnect on failure."""
         while not self._stop_event.is_set():
@@ -402,6 +474,8 @@ class RCConnection:
                     self._poll_loop_serial()
                 elif self._active_transport == "usb":
                     self._poll_loop_usb()
+                elif self._active_transport == "adb":
+                    self._wait_loop_adb()
             except (serial.SerialException, OSError) as e:
                 self._fire_error(f"Connection lost: {e}")
             except Exception as e:

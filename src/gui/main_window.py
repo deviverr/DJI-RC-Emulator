@@ -657,7 +657,13 @@ class MainWindow(QMainWindow):
         has_zadig_device = False
 
         for dev in scan_all_devices(probe_claim=probe_claim):
-            if dev['type'] == 'serial':
+            if dev['type'] == 'adb':
+                sn = dev.get('serial_short', '')
+                sn_part = f" S/N:{sn}" if sn else ""
+                display = f"\u2713 {dev['description']}{sn_part}"
+                data = {"type": "adb", "serial": dev['serial']}
+                self._port_combo.addItem(display, data)
+            elif dev['type'] == 'serial':
                 display = f"{dev['device']} \u2014 {dev['description']}"
                 data = {"type": "serial", "port": dev['device']}
                 self._port_combo.addItem(display, data)
