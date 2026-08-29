@@ -262,8 +262,17 @@ def parse_calibration(packet: bytes) -> list[tuple[int, int, int]] | None:
     return [t for t in triples if t[0] < t[1] < t[2]] or None
 
 
-# Channel order used by both 0xF5 and 0x38, matching the 38-byte stick layout
+# Channel order used by both 0xF5 and 0x38. Confirmed on an RM330 by moving one
+# control at a time and recording which channels travelled:
+#   left stick  -> ch2, ch3      right stick -> ch0, ch1
+#   left dial   -> ch4           right dial  -> ch5
+# The horizontal/vertical split inside each pair follows the 38-byte layout.
 RAW_CHANNEL_ORDER = ('right_h', 'right_v', 'left_v', 'left_h', 'camera', 'scroll')
+
+# Buttons are not exposed anywhere on cmd_set 0x06. Diffing all 24 responding
+# registers with a button held versus idle showed movement only in 0x32 byte 4
+# and 0x56 byte 1, both of which advance monotonically on their own — counters,
+# not button state. Controllers read over DUML therefore report axes only.
 
 
 def raw_channels_to_sticks(
