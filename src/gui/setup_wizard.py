@@ -283,6 +283,24 @@ class SetupWizard(QDialog):
             btn_layout.addWidget(install_btn)
             layout.addLayout(btn_layout)
 
+        # ADB — required for real-time sticks on smart controllers
+        adb_ok = not self._missing.get('adb')
+        status = "✅ Found" if adb_ok else "⚠️ Not found"
+        color = "#44cc44" if adb_ok else "#ffaa44"
+        layout.addWidget(_card(
+            f"ADB (Android platform-tools) — {status}",
+            "Smart controllers (RC Pro, RC Pro Enterprise, RC 2) answer DUML stick "
+            "queries from a register that only refreshes about once per second. "
+            "Their Android side exposes the gimbals as a real joystick device, which "
+            "the app streams over ADB for real-time input.\n\n"
+            + ("ADB is installed. On the controller, enable developer mode and USB "
+               "debugging, then accept the authorisation prompt."
+               if adb_ok else
+               "Install it with:  brew install --cask android-platform-tools\n"
+               "Then on the controller enable developer mode and USB debugging."),
+            color
+        ))
+
         # Driver notes — platform specific
         if sys.platform == 'win32':
             layout.addWidget(_card(
@@ -425,6 +443,14 @@ def check_missing_deps() -> dict:
                 missing_pkgs.append(pkg)
         if missing_pkgs:
             missing['packages'] = missing_pkgs
+
+    # ADB powers the real-time transport on smart controllers
+    try:
+        from src.adb_transport import is_adb_available
+        if not is_adb_available():
+            missing['adb'] = True
+    except Exception:
+        missing['adb'] = True
 
     if sys.platform == 'win32':
         # Check ViGEm — use ctypes probe to avoid triggering vgamepad DLL load issues

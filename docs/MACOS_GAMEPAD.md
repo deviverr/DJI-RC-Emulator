@@ -1,62 +1,109 @@
 # Virtual gamepad on macOS
 
 On Windows this app creates a virtual Xbox 360 controller through the
-[ViGEm](https://vigem.org/) bus driver. macOS has no equivalent, so the port
-uses the closest thing the system offers: **IOHIDUserDevice**, an IOKit API
-that lets a userspace process publish a HID device the rest of the system —
-SDL, Unity, and Apple's GameController framework — treats as a real gamepad.
+[ViGEm](https://vigem.org/) bus driver. macOS has no equivalent. This document
+records what was tested, why the entitlement is required, and exactly what to do
+once Apple grants it.
 
-The implementation lives in `src/gamepad_macos.py`. It publishes a gamepad with
-four 16-bit stick axes, two 8-bit triggers and 16 buttons, and pushes one HID
-input report per RC packet.
+## Why an entitlement is unavoidable
 
-## The catch: an entitlement is required
+macOS offers one userspace route to publishing a HID device: **IOHIDUserDevice**
+(IOKit). Since macOS 11 the kernel only returns a device to a process whose code
+signature carries `com.apple.developer.hid.virtual.device`. Without it
+`IOHIDUserDeviceCreate` returns `NULL` — no error, no fallback.
 
-Since macOS 11, `IOHIDUserDeviceCreate` only returns a device to a process whose
-code signature carries `com.apple.developer.hid.virtual.device`. Without it the
-call returns `NULL` — there is no error message and no fallback, which is why
-the app reports the situation explicitly instead of silently doing nothing.
+Tested on macOS 27 (Tahoe), Apple Silicon:
 
-This is a *managed* entitlement: Apple grants it per developer account. You
-cannot self-issue it, and running as `root` does not bypass the check.
+| Attempt | Result |
+|---------|--------|
+| Normal user, unsigned | `NULL` |
+| **root (`sudo`), unsigned** | **`NULL`** |
 
-**What still works without it:** everything except the gamepad output. The RC
-connects, sticks and buttons are read live, the visualiser updates, expo/rates/
-deadzones/axis mapping all apply. The app runs as a fully functional RC monitor.
+Root does not bypass it. This is a code-signature check, not a privilege check.
 
-## Requesting and using the entitlement
+DriverKit is not a way around it either: a `.dext` that publishes a virtual HID
+device needs `com.apple.developer.driverkit` and
+`com.apple.developer.driverkit.family.hid.device`, which are also Apple-granted.
+The same wall, one layer down.
 
-1. Request `com.apple.developer.hid.virtual.device` for your team through the
-   Apple Developer portal ("Contact Us" → Certificates, Identifiers & Profiles).
-2. Once granted, add it to an App ID and generate a provisioning profile.
-3. Build with the entitlement attached:
+For context, LizardByte's Sunshine hit exactly this. Their
+[libvirtualhid](https://app.lizardbyte.dev/2026-08-16-introducing-libvirtualhid-and-virtual-hid-driver/)
+(August 2026) supports keyboard and mouse on macOS; virtual gamepads are still
+listed as planned future work. There is no shipping third-party driver to
+piggyback on.
 
-   ```bash
-   export CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-   export ENTITLEMENTS_FILE="packaging/entitlements.plist"
-   ./build.sh
-   ```
+## What works without it
 
-4. Launch `dist/DJI RC Emulator.app`. The status line should read
-   **"Virtual HID gamepad ready"**, and the gamepad appears to games as
-   *DJI RC Virtual Gamepad*.
+Everything except the gamepad output. The RC connects, sticks and buttons stream
+in real time over ADB, the visualiser tracks, and expo, rates, deadzones, axis
+mapping, button mapping and profiles all apply. The app is a complete RC monitor
+and tuning tool; it just cannot hand a controller to other applications.
 
-To check whether the current build can create the device at all:
+The status line says `Unavailable — visualiser only` in that state.
+
+## Getting the entitlement
+
+`com.apple.developer.hid.virtual.device` is a **managed** entitlement: Apple
+grants it per developer account. You cannot self-issue it.
+
+1. **Paid Apple Developer Program membership** ($99/year). A free account cannot
+   request managed entitlements.
+2. Request the entitlement at
+   <https://developer.apple.com/contact/request/> — look for the HID / virtual
+   device request form, or file under "Provisioning and Entitlements". Describe
+   the use case: a virtual HID gamepad that mirrors a physically attached DJI
+   remote controller so simulators can read it.
+3. When granted, the entitlement is attached to your team. In **Certificates,
+   Identifiers & Profiles**, create (or edit) an App ID for
+   `art.deviver.djircemulator`, enable the entitlement on it, and generate a
+   **Developer ID provisioning profile** for that App ID.
+
+## Building with it
+
+Managed entitlements are only honoured when a matching provisioning profile is
+embedded in the bundle.
 
 ```bash
-.venv/bin/python -c "from src.gamepad_macos import MacVirtualGamepad; \
-d = MacVirtualGamepad(); d.open(); print('OK'); d.close()"
+# 1. Put the downloaded profile in place (build.sh embeds it automatically)
+cp ~/Downloads/DJI_RC_Emulator.provisionprofile packaging/embedded.provisionprofile
+
+# 2. Build, sign and embed
+export CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export ENTITLEMENTS_FILE="packaging/entitlements.plist"
+./build.sh
 ```
 
-## Alternatives if you cannot get the entitlement
+`packaging/entitlements.plist` already contains the entitlement. `build.sh`
+copies the profile to `Contents/embedded.provisionprofile` before signing when
+the file exists.
 
-- **Run the sim on Windows, the RC on Windows.** The original ViGEm path is
-  unchanged and still the smoothest option.
-- **A DriverKit system extension.** A signed `.dext` can publish a virtual HID
-  device without the userspace entitlement, but needs its own Apple-granted
-  entitlements plus user approval in System Settings. This is how
-  [Karabiner-DriverKit-VirtualHIDDevice](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice)
-  works for keyboards and pointing devices.
-- **Use the app as a monitor.** Stick calibration, deadzone and expo tuning, and
-  verifying the RC talks DUML at all are all fully available without any
-  entitlement.
+## Verifying
+
+```bash
+# Is the entitlement actually on the built binary?
+codesign -d --entitlements - "dist/DJI RC Emulator.app" 2>&1 | grep hid.virtual
+
+# Does macOS hand over a device?
+./tools/check_virtual_hid.py
+```
+
+`tools/check_virtual_hid.py` prints `SUCCESS` and the device it created, or the
+precise reason it was refused. The app runs the same check at launch: when it
+passes, the status line reads **Virtual HID gamepad ready** and games see a
+controller named *DJI RC Virtual Gamepad*.
+
+## What the gamepad looks like
+
+`src/gamepad_macos.py` publishes a standard HID gamepad, so SDL, Unity and
+Apple's GameController framework all recognise it without a custom mapping:
+
+| Element | Report field | Range |
+|---------|--------------|-------|
+| Left stick | `X`, `Y` | -32768..32767 |
+| Right stick | `Rx`, `Ry` | -32768..32767 |
+| Left trigger | `Z` | 0..255 |
+| Right trigger | `Rz` | 0..255 |
+| Buttons | 16-bit mask | A, B, X, Y, LB, RB, Back, Start, LS, RS, D-pad |
+
+One HID input report is pushed per RC sample, and identical consecutive reports
+are suppressed.

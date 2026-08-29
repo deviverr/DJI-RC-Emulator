@@ -62,9 +62,22 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 1. **Python 3.10+** — [python.org/downloads](https://www.python.org/downloads/) or `brew install python`
 2. **libusb** — `brew install libusb` (a copy is also bundled with the `libusb`
    pip package, so this is only a fallback)
-3. **DJI RC controller** connected via USB-C (bottom port)
-4. No driver install is needed — the DUML interface is vendor-specific, so
+3. **ADB** — `brew install --cask android-platform-tools`, required for
+   real-time sticks on smart controllers (see below)
+4. **DJI RC controller** connected via USB-C (bottom port)
+5. No driver install is needed — the DUML interface is vendor-specific, so
    libusb claims it directly. There is no Zadig step and no kext.
+
+> **Smart controllers need ADB.** On an RC Pro / RC Pro Enterprise the DUML
+> interface answers stick queries from a register the firmware refreshes about
+> **once per second** — measured at 300 responses/s but ~0.95 value changes/s, on
+> every cmd_set `0x06` command that carries channel data. It is unusable for
+> flying. These controllers run Android and expose the gimbals as a real input
+> device (`DJI embedded joystick`, ABS_X/Y/Z/RX/RY/RZ plus the full button set),
+> which the app streams over ADB instead — event-driven, no polling ceiling.
+> Enable **developer mode + USB debugging** on the controller and accept the
+> authorisation prompt. Controllers without an Android side (RC-N1 and friends)
+> keep using the DUML path automatically.
 
 > **Virtual gamepad on macOS:** macOS has no ViGEm. The app publishes a virtual
 > HID gamepad through `IOHIDUserDevice` instead, which macOS only grants to apps
@@ -131,7 +144,8 @@ python3 -m venv .venv
 | DJI RC 231 (Mavic 3) | Should work (same protocol) |
 | DJI RC-N2 | Should work (same protocol) |
 | DJI RC 2 | Should work (same protocol) |
-| DJI RC Pro | Untested |
+| DJI RC Pro | Should work (same ADB path as RC Pro Enterprise) |
+| DJI RC Pro Enterprise (RM510) | ✅ Tested on macOS — ADB transport |
 | DJI RC Pro 2 | Untested |
 
 ---
@@ -172,6 +186,17 @@ export ENTITLEMENTS_FILE="packaging/entitlements.plist"
 - Expected unless the app is signed with the virtual-HID entitlement
 - The RC connection, stick visualiser and all tuning still work
 - See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md)
+
+### Sticks lag by about a second (smart controllers)
+
+- The app is on the DUML transport instead of ADB. The DUML stick register only
+  refreshes at ~1 Hz on these controllers, so this is a firmware limit, not
+  tuning.
+- Check ADB sees the controller: `adb devices -l` should list it as `device`,
+  not `unauthorized`
+- Enable developer mode and USB debugging on the controller, replug, and accept
+  the prompt on its screen
+- Pick the entry marked **(real-time)** in the device dropdown
 
 ### RC not detected
 - USB-C must be in the **bottom port** (not top/side)
