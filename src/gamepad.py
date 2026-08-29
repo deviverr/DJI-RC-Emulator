@@ -23,9 +23,14 @@ except Exception:
 
 # --- macOS backend: IOHIDUserDevice ----------------------------------------
 try:
-    from src.gamepad_macos import MacVirtualGamepad, BUTTON_BITS, MACOS_AVAILABLE
+    from src.gamepad_macos import (
+        MacVirtualGamepad, BridgeGamepad, find_bridge_binary,
+        BUTTON_BITS, MACOS_AVAILABLE,
+    )
 except Exception:  # pragma: no cover - import guard
     MacVirtualGamepad = None
+    BridgeGamepad = None
+    find_bridge_binary = lambda: None
     BUTTON_BITS = {}
     MACOS_AVAILABLE = False
 
@@ -173,9 +178,7 @@ class VirtualGamepad:
                 time.sleep(0.5)  # Allow Windows to recognize the device
                 logger.info("Virtual Xbox 360 gamepad created (ViGEm)")
             else:
-                self._gamepad = MacVirtualGamepad()
-                self._gamepad.open()
-                logger.info("Virtual HID gamepad created (IOHIDUserDevice)")
+                self._gamepad = self._open_macos_gamepad()
             self._initialized = True
             return True
         except Exception as e:
@@ -183,6 +186,34 @@ class VirtualGamepad:
             if self.on_error:
                 self.on_error(f"Failed to create virtual gamepad: {e}")
             return False
+
+    def _open_macos_gamepad(self):
+        """
+        Bring up the virtual gamepad on macOS.
+
+        Two routes, in order of preference:
+          1. Directly, if this process itself carries the virtual-HID
+             entitlement — no helper, no extra process.
+          2. Through the signed bridge app built by the Xcode project, which
+             can carry the entitlement and its provisioning profile even when
+             this app cannot.
+        """
+        direct_error = None
+        try:
+            device = MacVirtualGamepad()
+            device.open()
+            logger.info("Virtual HID gamepad created directly (IOHIDUserDevice)")
+            return device
+        except Exception as e:
+            direct_error = e
+
+        if BridgeGamepad is not None and find_bridge_binary():
+            device = BridgeGamepad()
+            device.open()
+            logger.info("Virtual HID gamepad created via signed bridge")
+            return device
+
+        raise direct_error or RuntimeError("No virtual gamepad route available")
 
     def stop(self):
         """Reset / tear down the controller on shutdown."""

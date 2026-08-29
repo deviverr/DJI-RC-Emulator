@@ -269,6 +269,14 @@ def parse_calibration(packet: bytes) -> list[tuple[int, int, int]] | None:
 # The horizontal/vertical split inside each pair follows the 38-byte layout.
 RAW_CHANNEL_ORDER = ('right_h', 'right_v', 'left_v', 'left_h', 'camera', 'scroll')
 
+# The left gimbal is wired with the opposite polarity to the right one.
+# Measured on an RM330 by holding each direction and reading the raw counts
+# against the resting centre:
+#   left  stick up -> ch2 -1553      left  stick right -> ch3 -759
+#   right stick up -> ch1  +665      right stick right -> ch0 +975
+# So the left channels are negated to match the right stick's convention.
+RAW_INVERTED_CHANNELS = frozenset({'left_h', 'left_v'})
+
 # Buttons are not exposed anywhere on cmd_set 0x06. Diffing all 24 responding
 # registers with a button held versus idle showed movement only in 0x32 byte 4
 # and 0x56 byte 1, both of which advance monotonically on their own — counters,
@@ -301,6 +309,10 @@ def raw_channels_to_sticks(
         else:
             # No calibration: assume a 12-bit ADC centred at mid-scale
             normalized = max(-1.0, min(1.0, (value - 2048) / 1638.0))
+
+        if name in RAW_INVERTED_CHANNELS:
+            normalized = -normalized
+
         result[name] = int(round(RAW_CENTER + normalized * (RAW_MAX - RAW_MIN) / 2))
     return result
 

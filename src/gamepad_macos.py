@@ -15,7 +15,9 @@ docs/MACOS_GAMEPAD.md for how to sign the app with that entitlement.
 import ctypes
 import ctypes.util
 import logging
+import os
 import struct
+import subprocess
 import sys
 
 logger = logging.getLogger(__name__)
@@ -232,3 +234,137 @@ class MacVirtualGamepad:
         result = self._cf.io.IOHIDUserDeviceHandleReport(self._device, report, len(report))
         if result != 0:
             logger.debug("IOHIDUserDeviceHandleReport returned %#x", result & 0xFFFFFFFF)
+
+
+# --- Signed helper bridge -----------------------------------------------------
+#
+# The entitlement can only be granted to a signed bundle carrying a provisioning
+# profile, which a PyInstaller app cannot easily be. The Xcode project in
+# xcode/ builds "DJI RC Bridge.app", an agent that owns the virtual gamepad and
+# accepts HID reports on stdin. When that bundle is present and entitled, this
+# app drives it instead of trying to create the device itself.
+
+BRIDGE_APP_NAME = "DJI RC Bridge.app"
+BRIDGE_BINARY_SUBPATH = os.path.join("Contents", "MacOS", "DJI RC Bridge")
+
+
+def _bridge_search_roots() -> list:
+    """Directories that may hold the signed bridge bundle."""
+    roots = []
+    if getattr(sys, 'frozen', False):
+        exe_dir = os.path.dirname(sys.executable)
+        # Inside our own .app: Contents/MacOS -> Contents/Resources, and beside it
+        roots += [
+            os.path.join(exe_dir, "..", "Resources"),
+            exe_dir,
+            os.path.join(exe_dir, "..", ".."),
+        ]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    roots += [
+        os.path.join(here, "dist"),
+        os.path.join(here, "xcode", "build", "Release"),
+        here,
+        "/Applications",
+        os.path.expanduser("~/Applications"),
+    ]
+    return roots
+
+
+def find_bridge_binary() -> str | None:
+    """Locate the bridge executable, or None when it is not installed."""
+    for root in _bridge_search_roots():
+        candidate = os.path.normpath(
+            os.path.join(root, BRIDGE_APP_NAME, BRIDGE_BINARY_SUBPATH)
+        )
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+class BridgeGamepad:
+    """
+    Drives the signed bridge app, which owns the real virtual HID device.
+
+    Presents the same send()/close() surface as MacVirtualGamepad so the two are
+    interchangeable from the manager's point of view.
+    """
+
+    def __init__(self, binary: str | None = None):
+        self._binary = binary or find_bridge_binary()
+        self._proc: subprocess.Popen | None = None
+        self._last_report: bytes | None = None
+
+    @property
+    def is_open(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def open(self) -> None:
+        """Start the bridge and wait for it to report the device came up."""
+        if not self._binary:
+            raise RuntimeError(
+                f"{BRIDGE_APP_NAME} not found. Build and sign it with the Xcode "
+                "project in xcode/, then keep it beside this app or in "
+                "/Applications. See docs/MACOS_GAMEPAD.md."
+            )
+
+        self._proc = subprocess.Popen(
+            [self._binary],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, bufsize=0,
+        )
+
+        status = self._proc.stdout.readline().decode('utf-8', 'replace').strip()
+        if status.startswith("READY"):
+            logger.info("Virtual gamepad published by bridge: %s", status[6:])
+            return
+
+        # Not ready: surface whatever the bridge said before giving up
+        detail = status
+        if not detail and self._proc.stderr:
+            detail = self._proc.stderr.read().decode('utf-8', 'replace').strip()
+        self.close()
+        raise RuntimeError(detail or "Bridge exited without publishing a device.")
+
+    def close(self):
+        """Stop the bridge; closing stdin is its shutdown signal."""
+        if not self._proc:
+            return
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.close()
+            self._proc.wait(timeout=2.0)
+        except Exception:
+            try:
+                self._proc.kill()
+            except Exception:
+                pass
+        self._proc = None
+        self._last_report = None
+
+    def send(self, lx: int, ly: int, rx: int, ry: int,
+             left_trigger: int, right_trigger: int, buttons: int) -> None:
+        """Pack one report and hand it to the bridge."""
+        if not self.is_open:
+            return
+
+        def clamp_axis(v):
+            return max(-32768, min(32767, int(v)))
+
+        def clamp_byte(v):
+            return max(0, min(255, int(v)))
+
+        report = struct.pack(
+            _REPORT_FORMAT, 0x01,
+            clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry),
+            clamp_byte(left_trigger), clamp_byte(right_trigger),
+            buttons & 0xFFFF,
+        )
+        if report == self._last_report:
+            return
+        self._last_report = report
+
+        try:
+            self._proc.stdin.write(report)
+        except (BrokenPipeError, OSError) as e:
+            logger.error("Bridge stopped accepting reports: %s", e)
+            self.close()
