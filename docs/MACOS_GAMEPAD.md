@@ -41,41 +41,47 @@ and tuning tool; it just cannot hand a controller to other applications.
 
 The status line says `Unavailable — visualiser only` in that state.
 
+## Signing setup
+
+Two different certificates are involved, and only one of them can ship a release.
+
+| Certificate | What it is for |
+|-------------|----------------|
+| **Apple Development** | Running and testing builds on your own machines |
+| **Developer ID Application** | Distributing outside the App Store |
+
+Check what you have:
+
+```bash
+security find-identity -v -p codesigning
+```
+
+If no `Developer ID Application` line appears for your team, create one in
+**Xcode → Settings → Accounts → (your Apple ID) → Manage Certificates → + →
+Developer ID Application**. This requires the Account Holder role on a paid
+Apple Developer Program membership. An Apple Development certificate signs
+perfectly well but Gatekeeper will reject the result on anyone else's Mac.
+
 ## Getting the entitlement
 
 `com.apple.developer.hid.virtual.device` is a **managed** entitlement: Apple
-grants it per developer account. You cannot self-issue it.
+grants it per developer account. It is not offered in Xcode's Signing &
+Capabilities list, and you cannot self-issue it.
 
-1. **Paid Apple Developer Program membership** ($99/year). A free account cannot
-   request managed entitlements.
-2. Request the entitlement at
-   <https://developer.apple.com/contact/request/> — look for the HID / virtual
-   device request form, or file under "Provisioning and Entitlements". Describe
-   the use case: a virtual HID gamepad that mirrors a physically attached DJI
-   remote controller so simulators can read it.
-3. When granted, the entitlement is attached to your team. In **Certificates,
-   Identifiers & Profiles**, create (or edit) an App ID for
-   `art.deviver.djircemulator`, enable the entitlement on it, and generate a
-   **Developer ID provisioning profile** for that App ID.
+1. **Paid Apple Developer Program membership.** A free account cannot request
+   managed entitlements.
+2. Request it at <https://developer.apple.com/contact/request/>, under
+   provisioning and entitlements. Describe the use case: a virtual HID gamepad
+   mirroring a physically attached DJI remote controller so simulators can read
+   it.
+3. When granted, enable the entitlement on the App ID for
+   `art.deviver.djircemulator` in **Certificates, Identifiers & Profiles**, then
+   generate a provisioning profile for it. A **Developer ID** profile for
+   release; a **Development** profile is enough to test locally first.
 
-## Building with it
-
-Managed entitlements are only honoured when a matching provisioning profile is
-embedded in the bundle.
-
-```bash
-# 1. Put the downloaded profile in place (build.sh embeds it automatically)
-cp ~/Downloads/DJI_RC_Emulator.provisionprofile packaging/embedded.provisionprofile
-
-# 2. Build, sign and embed
-export CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-export ENTITLEMENTS_FILE="packaging/entitlements.plist"
-./build.sh
-```
-
-`packaging/entitlements.plist` already contains the entitlement. `build.sh`
-copies the profile to `Contents/embedded.provisionprofile` before signing when
-the file exists.
+macOS 15 and later also expose `CoreHID.HIDVirtualDevice`, a supported public
+API for the same thing. It requires exactly the same entitlement, so it is not a
+way around this step.
 
 ## Verifying
 

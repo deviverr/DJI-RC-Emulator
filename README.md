@@ -172,6 +172,11 @@ The app is distributed with **Developer ID + notarisation**, not through the App
 Store: the App Store sandbox cannot spawn `adb`, which would drop smart
 controllers to the 1 Hz DUML register.
 
+Distribution needs a **Developer ID Application** certificate. An Apple
+Development certificate signs fine for local testing but Gatekeeper rejects it
+on other machines — check with `security find-identity -v -p codesigning`, and
+create one in Xcode → Settings → Accounts → Manage Certificates if it is missing.
+
 ```bash
 # One-time notarytool credentials
 xcrun notarytool store-credentials "djirc" \
