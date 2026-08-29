@@ -83,6 +83,49 @@ macOS 15 and later also expose `CoreHID.HIDVirtualDevice`, a supported public
 API for the same thing. It requires exactly the same entitlement, so it is not a
 way around this step.
 
+## The bridge, and why it exists
+
+A managed entitlement is only honoured when a provisioning profile carrying it
+is embedded in a signed app bundle. A PyInstaller bundle is a poor host for
+that: Xcode does not manage it, so the profile and entitlement must be grafted
+on by hand and re-applied on every build.
+
+So the entitled part is split out. `xcode/DJIRCBridge.xcodeproj` builds
+**DJI RC Bridge.app**, a small agent (no Dock icon, no window) that owns the
+virtual gamepad and does nothing else. Xcode manages its signing and
+provisioning normally.
+
+    Python app  --13-byte HID reports on stdin-->  DJI RC Bridge.app  -->  macOS
+
+The bridge uses `CoreHID.HIDVirtualDevice` (macOS 15+). The main app still tries
+to create the device directly first and only falls back to the bridge, so if the
+Python app is ever entitled itself the helper is skipped.
+
+### Building the bridge
+
+In Xcode: open `xcode/DJIRCBridge.xcodeproj`, select the **DJI RC Bridge**
+target, set your team under **Signing & Capabilities**, and build. Once Apple
+grants the entitlement, add the **HID Virtual Device** capability there too —
+`DJIRCBridge.entitlements` already lists the key.
+
+Or from the terminal:
+
+```bash
+DEVELOPMENT_TEAM=ABCDE12345 ./xcode/build_bridge.sh
+```
+
+The result must end up somewhere the app looks: `dist/`, beside the app bundle,
+or `/Applications`. The script copies it into `dist/`.
+
+Check where it stands at any point:
+
+```bash
+"dist/DJI RC Bridge.app/Contents/MacOS/DJI RC Bridge" < /dev/null
+```
+
+`READY DJI RC Virtual Gamepad` means it works. `REFUSED ...` means the
+entitlement is not in effect yet.
+
 ## Verifying
 
 ```bash
