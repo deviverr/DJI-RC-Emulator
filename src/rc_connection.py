@@ -14,6 +14,8 @@ from src.duml import (
     build_enable_simulator, build_read_sticks, read_packet,
     extract_packet_from_bytes, extract_all_packets_from_bytes,
     parse_stick_data, STICK_RESPONSE_LENGTHS,
+    build_read_raw_sticks, build_read_calibration,
+    parse_raw_sticks, parse_calibration, raw_channels_to_sticks,
 )
 from src.usb_transport import (
     USBBulkTransport, scan_dji_usb_devices, is_usb_available,
@@ -165,6 +167,11 @@ class RCConnection:
 
         # Packet format override: None (auto), "38-byte", or "32-byte"
         self._format_override: str | None = None
+
+        # Raw-ADC fast path (cmd_id 0xF5). Selected per device at connect time.
+        self._use_raw_sticks = False
+        self._calibration: list[tuple[int, int, int]] | None = None
+        self._last_buttons: dict = {}
 
         # Stats tracking
         self._packet_count = 0
@@ -409,6 +416,9 @@ class RCConnection:
             except Exception:
                 pass
 
+            self._read_calibration()
+            self._use_raw_sticks = self._probe_raw_sticks()
+
             self._active_transport = "usb"
             self._connected = True
             self._connect_time = time.time()
@@ -468,6 +478,75 @@ class RCConnection:
             if not self._adb or not self._adb.is_open:
                 raise OSError("ADB joystick stream stopped")
             self._stop_event.wait(0.25)
+
+    def _read_calibration(self):
+        """Fetch per-channel stick calibration so raw ADC counts can be scaled."""
+        self._calibration = None
+        deadline = time.time() + 0.5
+        while time.time() < deadline:
+            try:
+                self._usb.write(build_read_calibration())
+                raw = self._usb.read(512, timeout=50)
+            except Exception:
+                return
+            if not raw:
+                continue
+            for packet in extract_all_packets_from_bytes(raw):
+                calibration = parse_calibration(packet)
+                if calibration:
+                    self._calibration = calibration
+                    logger.info("Stick calibration: %s", calibration)
+                    return
+        logger.info("No stick calibration available — using default ADC scaling")
+
+    def _probe_raw_sticks(self) -> bool:
+        """
+        Decide whether the raw-ADC register is the live one on this controller.
+
+        The scaled registers (0x01, 0x04) are refreshed lazily on some models —
+        about once a second on an RM510 — while the raw register tracks the
+        gimbals. Rather than keeping a table of which model behaves how, sample
+        both and take whichever actually moves.
+        """
+        def sample(build, parse, duration=0.6):
+            values = set()
+            responses = 0
+            deadline = time.time() + duration
+            while time.time() < deadline:
+                try:
+                    self._usb.write(build())
+                    raw = self._usb.read(512, timeout=10)
+                except Exception:
+                    break
+                if not raw:
+                    continue
+                for packet in extract_all_packets_from_bytes(raw):
+                    parsed = parse(packet)
+                    if parsed:
+                        responses += 1
+                        values.add(tuple(parsed) if isinstance(parsed, list)
+                                   else tuple(sorted(parsed.items())))
+            return responses, len(values)
+
+        raw_responses, raw_distinct = sample(build_read_raw_sticks, parse_raw_sticks)
+        if raw_responses == 0:
+            logger.info("Raw stick register not supported — using scaled register")
+            return False
+
+        scaled_responses, scaled_distinct = sample(build_read_sticks, self._try_parse_stick)
+        logger.info(
+            "Stick source probe: raw 0xF5 %d responses/%d distinct, "
+            "scaled 0x01 %d responses/%d distinct",
+            raw_responses, raw_distinct, scaled_responses, scaled_distinct,
+        )
+
+        # Idle noise on a live ADC gives several distinct values in 0.6 s; a
+        # register refreshed once a second gives one or two.
+        if raw_distinct > max(2, scaled_distinct):
+            logger.info("Using raw ADC stick register (0xF5) — real-time source")
+            return True
+        logger.info("Using scaled stick register (0x01)")
+        return False
 
     def _run(self):
         """Main connection loop: connect, poll, reconnect on failure."""
@@ -542,6 +621,8 @@ class RCConnection:
         max_consecutive_timeouts = 100
         last_enable_time = time.time()
         enable_interval = 3.0
+        last_button_poll = 0.0
+        button_interval = 0.2
         use_active_poll = True   # RM330/RC2 need explicit read_sticks requests
         passive_timeout_count = 0
         max_passive_tries = 5   # brief passive check before active fallback
@@ -565,7 +646,15 @@ class RCConnection:
 
                 # In active mode, explicitly request stick data
                 if use_active_poll:
-                    self._usb.write(build_read_sticks())
+                    if self._use_raw_sticks:
+                        self._usb.write(build_read_raw_sticks())
+                        # The raw register carries no button state, so fold in a
+                        # slower query for the scaled packet that does.
+                        if now - last_button_poll >= button_interval:
+                            last_button_poll = now
+                            self._usb.write(build_read_sticks())
+                    else:
+                        self._usb.write(build_read_sticks())
 
                 # Read — minimal timeout for lowest latency
                 raw = self._usb.read(512, timeout=10)
@@ -621,7 +710,27 @@ class RCConnection:
                     total_packets += 1
                     self._fire_raw_packet(packet)
 
+                    if self._use_raw_sticks:
+                        counts = parse_raw_sticks(packet)
+                        if counts:
+                            total_stick_packets += 1
+                            if total_stick_packets == 1:
+                                logger.info("Receiving stick data from RC (raw ADC)")
+                            frame = raw_channels_to_sticks(counts, self._calibration)
+                            frame.update(self._last_buttons)
+                            self._fire_stick_data(frame)
+                            continue
+
                     data = self._try_parse_stick(packet)
+                    if data and self._use_raw_sticks:
+                        # Scaled packet in raw mode: keep only the button state
+                        self._last_buttons = {
+                            key: data[key] for key in
+                            ('c1', 'c2', 'photo', 'video', 'fn', 'btn_raw')
+                            if key in data
+                        }
+                        continue
+
                     if data:
                         total_stick_packets += 1
                         if total_stick_packets == 1:
