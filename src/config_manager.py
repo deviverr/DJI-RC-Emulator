@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG = {
     "port_override": None,
+    "auto_connect": True,               # connect to the RC on launch
     "poll_interval_ms": 5,
     "reconnect_interval_s": 2.0,
     "gamepad_update_rate_hz": 125,

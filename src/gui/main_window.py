@@ -19,6 +19,11 @@ from src.rc_connection import list_all_ports, scan_all_devices
 from src.usb_transport import is_usb_available
 
 
+# Repaint rate for the stick visualiser. The RC streams far faster than any
+# display refreshes, so samples are coalesced down to this rate.
+GUI_REFRESH_HZ = 60
+
+
 def _mono(stylesheet: str) -> str:
     """Substitute the platform monospace family into a stylesheet template."""
     return stylesheet.replace("__MONO_FONT__", MONO_FONT_FAMILY)
@@ -138,9 +143,15 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._connect_signals()
 
+        # Newest RC sample awaiting a repaint (see _queue_stick_data)
+        self._pending_stick_data = None
+        self._render_timer = QTimer(self)
+        self._render_timer.timeout.connect(self._render_pending_stick_data)
+        self._render_timer.start(max(1, round(1000 / GUI_REFRESH_HZ)))
+
         # Refresh timer for port list
-        self._port_timer = QTimer()
-        self._port_timer.timeout.connect(self._refresh_ports)
+        self._port_timer = QTimer(self)
+        self._port_timer.timeout.connect(self._auto_refresh_ports)
         self._port_timer.start(3000)
 
         # Callbacks set by main.py
@@ -213,8 +224,25 @@ class MainWindow(QMainWindow):
                 font-size: 11px;
             }
             QComboBox::drop-down {
+                subcontrol-origin: padding;
+                subcontrol-position: center right;
                 border: none;
-                width: 24px;
+                width: 22px;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                width: 0;
+                height: 0;
+                border-left: 5px solid transparent;
+                border-right: 5px solid transparent;
+                border-top: 6px solid #9090a4;
+                margin-right: 8px;
+            }
+            QComboBox:hover {
+                border: 1px solid #4a4a5a;
+            }
+            QComboBox:on {
+                border: 1px solid #2d5aa0;
             }
             QComboBox QAbstractItemView {
                 background-color: #2a2a35;
@@ -301,7 +329,7 @@ class MainWindow(QMainWindow):
         self._scan_btn = QPushButton("Scan")
         self._scan_btn.setObjectName("settingsBtn")
         self._scan_btn.setMinimumWidth(50)
-        self._scan_btn.clicked.connect(self._refresh_ports)
+        self._scan_btn.clicked.connect(lambda: self._refresh_ports(probe_claim=True))
         conn_layout.addWidget(self._scan_btn)
 
         self._connect_btn = QPushButton("Connect")
@@ -483,7 +511,7 @@ class MainWindow(QMainWindow):
         status_bar.addPermanentWidget(self._stats_elapsed)
 
     def _connect_signals(self):
-        self.stick_data_received.connect(self._update_sticks)
+        self.stick_data_received.connect(self._queue_stick_data)
         self.connection_changed.connect(self._update_connection)
         self.error_received.connect(self._show_error)
 
@@ -524,6 +552,24 @@ class MainWindow(QMainWindow):
     # -- Slots --
 
     @Slot(dict)
+    def _queue_stick_data(self, data: dict):
+        """
+        Store the newest RC sample without touching any widget.
+
+        The RC pushes ~300 packets/s. Repainting on every one saturates the GUI
+        thread and makes the visualiser lag behind the sticks, so rendering is
+        driven by _render_timer at GUI_REFRESH_HZ instead.
+        """
+        self._pending_stick_data = data
+
+    def _render_pending_stick_data(self):
+        """Render the newest sample, if one arrived since the last repaint."""
+        data = self._pending_stick_data
+        if data is None:
+            return
+        self._pending_stick_data = None
+        self._update_sticks(data)
+
     def _update_sticks(self, data: dict):
         """Update stick visualizers and value labels from processed data."""
         lx = data.get('gamepad_left_x', 0) / 32767.0
@@ -589,7 +635,19 @@ class MainWindow(QMainWindow):
 
     # -- Internal --
 
-    def _refresh_ports(self):
+    def _auto_refresh_ports(self):
+        """
+        Periodic device-list refresh.
+
+        Skipped while connected (the device list is frozen anyway and a scan
+        would fight the active transport) and while the dropdown is open, so
+        the list does not change out from under the user mid-selection.
+        """
+        if self._is_connected or self._port_combo.view().isVisible():
+            return
+        self._refresh_ports(probe_claim=False)
+
+    def _refresh_ports(self, probe_claim: bool = True):
         """Refresh device dropdown with serial ports and USB devices."""
         current = self._port_combo.currentData()
         self._port_combo.blockSignals(True)
@@ -598,7 +656,7 @@ class MainWindow(QMainWindow):
 
         has_zadig_device = False
 
-        for dev in scan_all_devices():
+        for dev in scan_all_devices(probe_claim=probe_claim):
             if dev['type'] == 'serial':
                 display = f"{dev['device']} \u2014 {dev['description']}"
                 data = {"type": "serial", "port": dev['device']}

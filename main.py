@@ -6,6 +6,7 @@ virtual gamepad, and GUI.
 import sys
 import os
 import logging
+import time
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtGui import QFont, QIcon
@@ -31,6 +32,9 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 logger = logging.getLogger("main")
+
+# Upper bound on how often RC samples are handed to the GUI thread.
+GUI_EMIT_INTERVAL = 1.0 / 60.0
 
 
 class Application:
@@ -58,6 +62,7 @@ class Application:
 
         self.window: MainWindow | None = None
         self._icon_path: str | None = None
+        self._last_gui_emit = 0.0
 
     def run(self) -> int:
         # Windows: set the App User Model ID so the taskbar shows the correct icon
@@ -149,6 +154,11 @@ class Application:
 
         self.window.show()
 
+        # Auto-connect on launch. RCConnection retries on its own interval, so
+        # this also picks up an RC plugged in after the app is already open.
+        if self.config.get('auto_connect', True):
+            QTimer.singleShot(0, self._auto_connect)
+
         # Force-set Win32 HICON on the HWND (ensures taskbar + title bar icon)
         self._force_win32_icon()
 
@@ -183,6 +193,13 @@ class Application:
         except Exception:
             pass
 
+    def _auto_connect(self):
+        """Start the RC connection without waiting for a click on Connect."""
+        logger.info("Auto-connect enabled — searching for an RC")
+        if self.window:
+            self.window.set_statusbar("Auto-connect: searching for a DJI RC...")
+        self._on_connect(None)
+
     def _on_connect(self, device_info: dict | None):
         """Handle connect button click. device_info is None (auto) or a dict."""
         if device_info is None:
@@ -205,13 +222,19 @@ class Application:
         """Called from RC thread with raw stick data. Process and push to gamepad."""
         processed = self.input_proc.process(raw_data)
 
-        # Push directly to ViGEm — no background thread, no lock contention
+        # Push every sample to the virtual gamepad — no background thread,
+        # no lock contention, no dropped input.
         if self.gamepad.is_initialized:
             self.gamepad.push(processed)
 
-        # Update GUI (thread-safe via signal)
+        # The GUI only needs display-rate updates. The RC streams ~300 packets/s;
+        # queueing a cross-thread signal for each one floods the event loop and
+        # makes the visualiser lag behind the sticks.
         if self.window:
-            self.window.stick_data_received.emit(processed)
+            now = time.monotonic()
+            if now - self._last_gui_emit >= GUI_EMIT_INTERVAL:
+                self._last_gui_emit = now
+                self.window.stick_data_received.emit(processed)
 
     def _on_connection_changed(self, connected: bool, port: str):
         """Called from RC thread on connect/disconnect."""

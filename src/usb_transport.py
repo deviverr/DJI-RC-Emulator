@@ -180,10 +180,15 @@ def is_usb_available() -> bool:
     return PYUSB_AVAILABLE
 
 
-def scan_dji_usb_devices() -> list[dict]:
+def scan_dji_usb_devices(probe_claim: bool = True) -> list[dict]:
     """
     Scan for DJI USB devices.
     Returns list of dicts with device info and interface status.
+
+    probe_claim: actually claim/release the DUML interface to prove it is
+        usable. That is the reliable test, but it briefly takes the interface,
+        so periodic background refreshes should pass False and only the
+        explicit "Scan" action should pass True.
     """
     if not PYUSB_AVAILABLE:
         return []
@@ -253,14 +258,20 @@ def scan_dji_usb_devices() -> list[dict]:
                         if intf_info['is_duml']:
                             info['duml_interface'] = intf.bInterfaceNumber
 
-                            # Test if we can claim it
-                            try:
-                                usb.util.claim_interface(dev, intf.bInterfaceNumber)
-                                usb.util.release_interface(dev, intf.bInterfaceNumber)
+                            if probe_claim:
+                                # Test if we can claim it
+                                try:
+                                    usb.util.claim_interface(dev, intf.bInterfaceNumber)
+                                    usb.util.release_interface(dev, intf.bInterfaceNumber)
+                                    intf_info['claimable'] = True
+                                    info['duml_claimable'] = True
+                                except Exception:
+                                    info['needs_zadig'] = True
+                            else:
+                                # Assume usable — the connect attempt reports the
+                                # real answer, and probing costs a claim cycle.
                                 intf_info['claimable'] = True
                                 info['duml_claimable'] = True
-                            except Exception:
-                                info['needs_zadig'] = True
 
                         info['interfaces'].append(intf_info)
                 except Exception as e:

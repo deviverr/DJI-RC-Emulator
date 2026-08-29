@@ -510,6 +510,10 @@ class SettingsDialog(QDialog):
         reconnect_form.addRow("Reconnect interval:", reconnect_spin)
         self._widgets['reconnect_interval'] = reconnect_spin
 
+        auto_connect_cb = QCheckBox("Connect to the RC automatically on launch")
+        reconnect_form.addRow("", auto_connect_cb)
+        self._widgets['auto_connect'] = auto_connect_cb
+
         layout.addWidget(reconnect_group)
         layout.addStretch()
         return widget
@@ -647,6 +651,10 @@ class SettingsDialog(QDialog):
         if reconnect:
             reconnect.setValue(self._config.get('reconnect_interval_s', 2.0))
 
+        auto_connect = self._widgets.get('auto_connect')
+        if auto_connect:
+            auto_connect.setChecked(bool(self._config.get('auto_connect', True)))
+
         # Custom PIDs display
         pids = self._config.get('custom_usb_pids', [])
         if pids:
@@ -709,6 +717,7 @@ class SettingsDialog(QDialog):
             },
             'rc_model_override': rc_model,
             'reconnect_interval_s': self._widgets['reconnect_interval'].value(),
+            'auto_connect': self._widgets['auto_connect'].isChecked(),
             'poll_interval_ms': self._widgets['poll_interval'].value(),
             'camera_button_threshold': self._widgets['camera_threshold'].value(),
             'profiles': self._profiles,

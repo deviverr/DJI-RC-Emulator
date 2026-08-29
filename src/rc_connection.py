@@ -68,10 +68,13 @@ def list_all_ports() -> list[dict]:
     return result
 
 
-def scan_all_devices() -> list[dict]:
+def scan_all_devices(probe_claim: bool = True) -> list[dict]:
     """
     Scan for all DJI devices — both serial ports and USB bulk devices.
     Returns unified list with 'type' field ('serial' or 'usb').
+
+    probe_claim is forwarded to scan_dji_usb_devices; pass False for cheap
+    periodic refreshes that must not disturb an interface in use.
     """
     devices = []
 
@@ -91,7 +94,7 @@ def scan_all_devices() -> list[dict]:
 
     # USB bulk devices
     if is_usb_available():
-        for usb_dev in scan_dji_usb_devices():
+        for usb_dev in scan_dji_usb_devices(probe_claim=probe_claim):
             sn = usb_dev.get('serial', '')
             sn_short = sn[:10] + '...' if len(sn) > 10 else sn
             devices.append({
