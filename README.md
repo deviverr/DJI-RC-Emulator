@@ -8,7 +8,7 @@
 </h1>
 
 <p align="center">
-  <strong>v1.1</strong> — by <a href="https://deviver.art">deviver</a><br>
+  <strong>v1.2</strong> — by <a href="https://deviver.art">deviver</a><br>
   Turns your DJI RC controller into a virtual Xbox 360 gamepad for FPV simulators
 </p>
 
@@ -35,14 +35,39 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 
 - **Live stick visualization** — see both sticks move in real-time
 - **6-channel support** — 4 sticks + camera wheel + scroll wheel
-- **Button mapping** — C1, C2, Photo, Video, Fn, Scroll mapped to Xbox buttons
+- **Button mapping** — photo, video, 5-way stick, side buttons and both dials
+  mapped to Xbox buttons (which of them work depends on the controller, see
+  [Buttons](#buttons))
+- **Auto-connect** — finds the RC on launch, or when it is plugged in later
 - **Expo / Rates curves** — adjustable per-axis
 - **Axis remapping** — swap sticks, invert axes, Mode 1/2/3/4 presets
 - **Deadzones** — configurable per-axis
 - **Auto-reconnect** — handles USB disconnect/reconnect gracefully
-- **Low latency** — direct gamepad push from RC callback, no threading overhead
+- **Low latency** — every RC sample goes straight to the gamepad
 - **Setup wizard** — first-run tutorial with dependency checks
-- **Persistent config** — all settings saved to `config.json`
+- **Persistent config** — settings are kept in `config.json` in
+  `%APPDATA%\DJI RC Emulator` (Windows) or
+  `~/Library/Application Support/DJI RC Emulator` (macOS)
+
+---
+
+## Download
+
+Ready-made builds are on the [releases page](https://github.com/deviverr/DJI-RC-Emulator/releases);
+they need no Python.
+
+- **Windows 10/11** — unzip, run `DJI RC Emulator.exe`. The
+  [ViGEm Bus Driver](https://github.com/nefarius/ViGEmBus/releases) must be
+  installed for games to see a gamepad.
+- **macOS (Apple silicon)** — unzip, open `DJI RC Emulator.app`. The build is not
+  signed by Apple, so macOS blocks the first start: allow it under
+  **System Settings → Privacy & Security → Open Anyway**. On macOS the app is a
+  live monitor and does not create a gamepad yet (see below).
+
+> **1.2 is a pre-release.** The macOS port was developed with real controllers,
+> but the finished 1.2 builds have only been tested with simulated input. If
+> you try it with a real RC, please
+> [report how it went](https://github.com/deviverr/DJI-RC-Emulator/issues).
 
 ---
 
@@ -51,11 +76,15 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 ### Windows 10/11
 
 1. **Python 3.10+** — [python.org/downloads](https://www.python.org/downloads/)
+   (only to run from source)
 2. **ViGEm Bus Driver** — **REQUIRED** for virtual gamepad
    - Download from: [github.com/nefarius/ViGEmBus/releases](https://github.com/nefarius/ViGEmBus/releases)
-   - Install `ViGEmBus_Setup_x64.msi`
-   - Reboot after install
-3. **DJI RC controller** connected via USB-C (bottom port)
+   - Run the installer from the latest release, then reboot
+   - From source, `pip install` of the `vgamepad` package starts a ViGEm
+     installer by itself when the driver is missing
+3. **ADB** — `winget install Google.PlatformTools`, needed for real-time sticks
+   on smart controllers such as the RC Pro (see the note below)
+4. **DJI RC controller** connected via USB-C (bottom port)
 
 ### macOS 11+
 
@@ -68,7 +97,7 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 5. No driver install is needed — the DUML interface is vendor-specific, so
    libusb claims it directly. There is no Zadig step and no kext.
 
-> **Smart controllers need ADB.** On an RC Pro / RC Pro Enterprise the DUML
+> **RC Pro controllers need ADB.** On an RC Pro / RC Pro Enterprise the DUML
 > interface answers stick queries from a register the firmware refreshes about
 > **once per second** — measured at 300 responses/s but ~0.95 value changes/s, on
 > every cmd_set `0x06` command that carries channel data. It is unusable for
@@ -76,8 +105,11 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 > device (`DJI embedded joystick`, ABS_X/Y/Z/RX/RY/RZ plus the full button set),
 > which the app streams over ADB instead — event-driven, no polling ceiling.
 > Enable **developer mode + USB debugging** on the controller and accept the
-> authorisation prompt. Controllers without an Android side (RC-N1 and friends)
-> keep using the DUML path automatically.
+> authorisation prompt. This applies to Windows and macOS alike.
+>
+> The DJI RC (RM330) also works without ADB: its raw stick register is live, and
+> the app picks it by itself. Controllers without an Android side (RC-N1 and
+> friends) keep using the DUML path automatically.
 
 > **Virtual gamepad on macOS:** macOS has no ViGEm. The app publishes a virtual
 > HID gamepad through `IOHIDUserDevice` instead, which macOS only grants to apps
@@ -128,10 +160,22 @@ python3 -m venv .venv
 
 1. **Connect your DJI RC** to your PC via the USB-C port on the bottom of the controller
 2. **Launch the app** — run `start.bat` or `python main.py`
-3. **Click "Connect"** — the app will auto-detect the RC. If not found, select it from the dropdown
+3. **Wait for the green status** — the app looks for the RC by itself. If it is not found, click **Scan**, select it from the dropdown and click **Connect**
 4. **Move the sticks** — you should see them move in the visualizer
 5. **Open your simulator** (Liftoff, etc.) — configure it to use the Xbox 360 controller
 6. **Adjust settings** — click Settings to tune expo, rates, deadzones, and button mapping
+
+### Buttons
+
+Buttons can only be mapped if the controller reports them:
+
+| Connection | What reaches the app |
+|------------|----------------------|
+| ADB (measured on an RC Pro Enterprise) | photo, video, 5-way stick, both side buttons, both dials |
+| DUML (measured on an RM330) | both dials only |
+
+C1, C2, Fn and Pause/RTH are handled inside these controllers and never reach
+the computer. They stay in the mapping list for models that do send them.
 
 ---
 
@@ -139,13 +183,13 @@ python3 -m venv .venv
 
 | Controller | Status |
 |-----------|--------|
-| DJI RC (RM330) | ✅ Tested |
+| DJI RC (RM330) | ✅ Tested in development (1.1 on Windows, the 1.2 port on macOS) |
 | DJI RC-N1 | Should work (same protocol) |
 | DJI RC 231 (Mavic 3) | Should work (same protocol) |
 | DJI RC-N2 | Should work (same protocol) |
 | DJI RC 2 | Should work (same protocol) |
 | DJI RC Pro | Should work (same ADB path as RC Pro Enterprise) |
-| DJI RC Pro Enterprise (RM510) | ✅ Tested on macOS — ADB transport |
+| DJI RC Pro Enterprise (RM510) | ✅ Tested in development on macOS — ADB transport |
 | DJI RC Pro 2 | Untested |
 
 ---
@@ -165,6 +209,16 @@ Output:
 | Windows | `dist/DJI RC Emulator/DJI RC Emulator.exe` |
 | macOS | `dist/DJI RC Emulator.app` |
 | Linux | `dist/DJI RC Emulator/` |
+
+### Tests
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
+They cover the DUML and ADB parsing, the connection logic, the stick and button
+mapping and the settings, using simulated controllers. No hardware or driver is
+needed.
 
 ### Distributing the macOS build
 

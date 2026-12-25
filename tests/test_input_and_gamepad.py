@@ -1,0 +1,121 @@
+"""From raw stick values to what the virtual gamepad is told."""
+import struct
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from src import gamepad, gamepad_macos
+from src.config_manager import DEFAULT_CONFIG
+from src.input_processor import InputProcessor, apply_deadzone, apply_expo
+
+
+def raw(**changes):
+    data = dict.fromkeys(('left_h', 'left_v', 'right_h', 'right_v', 'camera', 'scroll'), 1024)
+    return {**data, **changes}
+
+
+class Processing(unittest.TestCase):
+    def setUp(self):
+        self.proc = InputProcessor()
+
+    def test_each_stick_reaches_its_own_axis(self):
+        for source, target in (('left_h', 'gamepad_left_x'), ('left_v', 'gamepad_left_y'),
+                               ('right_h', 'gamepad_right_x'), ('right_v', 'gamepad_right_y')):
+            for value, expected in ((1684, 32767), (364, -32767), (1024, 0)):
+                out = self.proc.process(raw(**{source: value}))
+                axes = {k: v for k, v in out.items() if k.startswith('gamepad_')}
+                self.assertEqual(axes.pop(target), expected)
+                self.assertEqual(set(axes.values()), {0})
+
+    def test_deadzone_expo_rate_inversion(self):
+        self.assertEqual(apply_deadzone(0.05, 0.1), 0.0)
+        self.assertAlmostEqual(apply_deadzone(-0.55, 0.1), -0.5)
+        self.assertEqual((apply_expo(1.0, 0.7), apply_expo(-1.0, 0.7)), (1.0, -1.0))
+        self.assertAlmostEqual(apply_expo(0.5, 1.0), 0.125)
+        self.proc.load_from_config({'axes': {'left_h': {'rate': 0.5, 'inverted': True}}})
+        self.assertEqual(self.proc.process(raw(left_h=1684))['gamepad_left_x'], -16383)
+
+    def test_remap_and_triggers(self):
+        self.proc.load_from_config({
+            'axis_mapping': {'gamepad_left_y': 'right_v', 'gamepad_right_y': 'left_v'},
+            'trigger_mapping': {'lt_axis': 'camera', 'rt_axis': 'left_v'}})
+        out = self.proc.process(raw(left_v=1684, camera=364))
+        self.assertEqual((out['gamepad_left_y'], out['gamepad_right_y']), (0, 32767))
+        self.assertEqual((out['left_trigger'], out['right_trigger']), (0, 255))
+
+    def test_smoothing_settles(self):
+        self.proc.load_from_config({'smoothing': {'left_h': 0.5}})
+        self.proc.process(raw())
+        values = [self.proc.process(raw(left_h=1684))['gamepad_left_x'] for _ in range(20)]
+        self.assertEqual(values, sorted(values))
+        self.assertAlmostEqual(values[0], 16383, delta=1)
+        self.assertGreater(values[-1], 32700)
+
+    def test_wheels(self):
+        out = self.proc.process(raw(camera=1684, scroll=364))
+        self.assertTrue(out['camera_up'] and out['scroll_down'])
+        self.assertFalse(out['camera_down'] or out['scroll_up'])
+        out = self.proc.process(raw(camera=1684, scroll=364))
+        self.assertTrue(out['camera_up'])        # held: stays pressed
+        self.assertFalse(out['scroll_down'])     # scroll reports the edge only
+
+
+class Mapping(unittest.TestCase):
+    def test_every_target_exists(self):
+        self.assertEqual(set(DEFAULT_CONFIG['button_mapping']), set(gamepad.RC_BUTTON_SOURCES))
+        for name in DEFAULT_CONFIG['button_mapping'].values():
+            self.assertIn(name, gamepad.XBOX_BUTTONS)
+            self.assertIn(name, gamepad_macos.BUTTON_BITS)
+
+    def test_button_can_be_unmapped(self):
+        pad = gamepad.VirtualGamepad()
+        pad.load_from_config({'button_mapping': {'photo': ''}})
+        pad._gamepad = mock.Mock()
+        pad._push_machid({'photo': True})
+        self.assertEqual(pad._gamepad.send.call_args.args[-1], 0)
+        pad._push_machid({'video': True})
+        self.assertEqual(pad._gamepad.send.call_args.args[-1], 1 << gamepad_macos.BUTTON_BITS['X'])
+
+    def test_windows_backend(self):
+        """The calls ViGEm would get, with a stand-in for the vgamepad package."""
+        buttons = SimpleNamespace(**{v: v for v in gamepad.XBOX_BUTTONS.values()})
+        with mock.patch.multiple(gamepad, vg=SimpleNamespace(XUSB_BUTTON=buttons),
+                                 VGAMEPAD_AVAILABLE=True, BACKEND='vigem', create=True):
+            pad = gamepad.VirtualGamepad()
+            device = pad._gamepad = mock.Mock()
+            pad._initialized = True
+            pad.push(InputProcessor().process(raw(left_v=1684, right_h=364) | {'photo': True}))
+        device.left_joystick.assert_called_once_with(0, 32767)
+        device.right_joystick.assert_called_once_with(-32767, 0)
+        device.press_button.assert_called_once_with('XUSB_GAMEPAD_A')
+        self.assertEqual(device.release_button.call_count, len(gamepad.XBOX_BUTTONS))
+        device.update.assert_called_once_with()
+
+
+class HidReport(unittest.TestCase):
+    def test_descriptor_describes_the_report(self):
+        """Report Size x Report Count over all inputs must equal the packed size."""
+        data, i, size, count, bits = gamepad_macos.REPORT_DESCRIPTOR, 0, 0, 0, 0
+        while i < len(data):
+            prefix, length = data[i], data[i] & 3
+            value = int.from_bytes(data[i + 1:i + 1 + length], 'little')
+            size = value if prefix == 0x75 else size
+            count = value if prefix == 0x95 else count
+            bits += size * count if prefix == 0x81 else 0
+            i += 1 + length
+        self.assertEqual(1 + bits // 8, gamepad_macos.REPORT_SIZE)
+        self.assertEqual(gamepad_macos.REPORT_SIZE, 13)
+
+    def test_bridge_gets_clamped_reports_without_repeats(self):
+        bridge = gamepad_macos.BridgeGamepad('bridge')
+        bridge._proc = mock.Mock()
+        bridge._proc.poll.return_value = None
+        for _ in range(2):
+            bridge.send(40000, -40000, 1, -1, 300, -5, 0b101)
+        bridge._proc.stdin.write.assert_called_once()
+        self.assertEqual(struct.unpack('<BhhhhBBH', bridge._proc.stdin.write.call_args.args[0]),
+                         (1, 32767, -32768, 1, -1, 255, 0, 5))
+
+
+if __name__ == '__main__':
+    unittest.main()
