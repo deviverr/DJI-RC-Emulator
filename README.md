@@ -16,7 +16,7 @@
   <a href="https://ko-fi.com/deviver"><img src="https://img.shields.io/badge/Ko--fi-Support%20deviver-ff5e5b?logo=ko-fi&logoColor=white" alt="Support on Ko-fi"></a>
   <a href="https://github.com/deviverr/DJI-RC-Emulator/releases"><img src="https://img.shields.io/github/v/release/deviverr/DJI-RC-Emulator?color=44aaff&label=Download" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4?logo=windows" alt="Windows">
-  <img src="https://img.shields.io/badge/platform-macOS%2014%2B-000000?logo=apple" alt="macOS">
+  <img src="https://img.shields.io/badge/platform-macOS%2014.4%2B-000000?logo=apple" alt="macOS">
 </p>
 
 ---
@@ -59,7 +59,7 @@ they need no Python.
 - **Windows 10/11** — unzip, run `DJI RC Emulator.exe`. The
   [ViGEm Bus Driver](https://github.com/nefarius/ViGEmBus/releases) must be
   installed for games to see a gamepad.
-- **macOS 14+ (Apple silicon)** — unzip, open `DJI RC Emulator.app`. The build is not
+- **macOS 14.4+ (Apple silicon, tested on macOS 27 only)** — unzip, open `DJI RC Emulator.app`. The build is not
   signed by Apple, so macOS blocks the first start: allow it under
   **System Settings → Privacy & Security → Open Anyway**. On macOS the app is a
   live monitor and does not create a gamepad yet (see below).
@@ -86,7 +86,7 @@ they need no Python.
    on smart controllers such as the RC Pro (see the note below)
 4. **DJI RC controller** connected via USB-C (bottom port)
 
-### macOS 14+
+### macOS 14.4+
 
 1. **Python 3.10+** — [python.org/downloads](https://www.python.org/downloads/) or `brew install python`
 2. **libusb** — `brew install libusb` (a copy is also bundled with the `libusb`

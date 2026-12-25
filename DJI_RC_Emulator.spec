@@ -170,7 +170,7 @@ if IS_MACOS:
             'CFBundleShortVersionString': __version__,
             'CFBundleVersion': __version__,
             'NSHighResolutionCapable': True,
-            'LSMinimumSystemVersion': '14.0',   # what Qt 6.12 is built for
+            'LSMinimumSystemVersion': '14.4',   # what Qt 6.12 is built for
             # macOS asks the user before letting the app talk to USB devices
             'NSHumanReadableCopyright': 'MIT License - deviver',
         },
