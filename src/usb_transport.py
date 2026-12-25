@@ -66,13 +66,18 @@ try:
     import usb.backend.libusb1
 
     # Locate the libusb-1.0 shared library. Search order:
-    #   1. The platform-specific binary bundled in the `libusb` pip package
+    #   1. The copy shipped with this app (packaged builds), or the
+    #      platform-specific binary in the `libusb` pip package (from source)
     #   2. Homebrew / system install (macOS, Linux)
     #   3. pyusb's own default discovery
     _backend = None
 
     def _bundled_libusb_paths() -> list:
-        """Candidate paths inside the `libusb` pip package for this platform."""
+        """Candidate paths of the libusb that comes with the app."""
+        if getattr(sys, 'frozen', False):
+            # DJI_RC_Emulator.spec puts the library at the top of the bundle
+            return [os.path.join(getattr(sys, '_MEIPASS', ''), name) for name in
+                    ('libusb-1.0.dll', 'libusb-1.0.dylib', 'libusb-1.0.so')]
         try:
             import libusb as _libusb_pkg
         except ImportError:

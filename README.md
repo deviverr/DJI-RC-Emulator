@@ -311,3 +311,6 @@ If you find this useful, consider supporting development:
 ## License
 
 MIT License
+
+The ready-made builds also contain Python, Qt / PySide6 (LGPL v3), libusb
+(LGPL v2.1), pyusb, pyserial and, on Windows, vgamepad with ViGEmClient (MIT).
