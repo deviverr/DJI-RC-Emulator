@@ -14,6 +14,7 @@ import os
 import platform
 import sys
 import threading
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -434,6 +435,7 @@ class USBBulkTransport:
             usb.util.claim_interface(self._dev, self._intf_number)
             self._claimed = True
         except (usb.core.USBError, NotImplementedError) as e:
+            _claim_failed.add(self._dev.idProduct)
             self._dev = None
             raise ConnectionError(
                 f"Cannot claim USB interface {self._intf_number}.\n\n"
@@ -441,9 +443,10 @@ class USBBulkTransport:
                 f"\nOriginal error: {e}"
             ) from e
 
-        # Flush any pending data
+        # Flush any pending data. Limited, because some controllers keep sending.
+        deadline = time.monotonic() + 0.5
         try:
-            while True:
+            while time.monotonic() < deadline:
                 self._ep_in.read(512, timeout=50)
         except Exception:
             pass
@@ -456,8 +459,6 @@ class USBBulkTransport:
 
     def close(self):
         """Release the USB interface and close the device."""
-        if self._dev:
-            _open_pids.discard(self._dev.idProduct)
         if self._dev and self._claimed:
             try:
                 usb.util.release_interface(self._dev, self._intf_number)
@@ -467,6 +468,7 @@ class USBBulkTransport:
                 usb.util.dispose_resources(self._dev)
             except Exception:
                 pass
+            _open_pids.discard(self._dev.idProduct)     # only now is it free
         self._dev = None
         self._ep_out = None
         self._ep_in = None

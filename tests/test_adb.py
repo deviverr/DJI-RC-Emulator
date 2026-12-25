@@ -42,6 +42,7 @@ class Stream(unittest.TestCase):
         frames, errors = [], []
         transport.on_data, transport.on_error = frames.append, errors.append
         transport._reader()
+        self.assertEqual(transport._last_frame, frames[-1] if frames else None)
         self.assertEqual(len(errors), 1)      # the end of the stream is reported
         return frames
 

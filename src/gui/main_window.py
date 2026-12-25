@@ -635,14 +635,14 @@ class MainWindow(QMainWindow):
             self._connect_btn.setEnabled(False)
             self._disconnect_btn.setEnabled(True)
             self._port_combo.setEnabled(False)
-            self._statusbar_label.setText(f"Connected to {port} — Move sticks to verify")
+            self.set_statusbar(f"Connected to {port} — Move sticks to verify")
         else:
             self._status_label.setText("Disconnected")
             self._status_label.setStyleSheet("color: #cc4444;")
             self._connect_btn.setEnabled(True)
             self._disconnect_btn.setEnabled(False)
             self._port_combo.setEnabled(True)
-            self._statusbar_label.setText("Disconnected — Connect your DJI RC via USB-C")
+            self.set_statusbar("Disconnected — Connect your DJI RC via USB-C")
             self._stats_pps.setText("")
             self._stats_model.setText("")
             self._stats_elapsed.setText("")
@@ -702,8 +702,13 @@ class MainWindow(QMainWindow):
         if self._scan_again:
             self._scan_again = False
             self._refresh_ports(probe_claim=True)
-        # Things may have changed during a periodic scan, see _auto_refresh_ports
-        if probed or not (self._is_connected or self._port_combo.view().isVisible()):
+        self._show_when_closed(devices, probed)
+
+    def _show_when_closed(self, devices: list, probed: bool):
+        """Never change the list under the cursor: wait for the popup to close."""
+        if self._port_combo.view().isVisible():
+            QTimer.singleShot(200, self, lambda: self._show_when_closed(devices, probed))
+        elif probed or not self._is_connected:
             self._show_devices(devices)
 
     def _show_devices(self, devices: list):

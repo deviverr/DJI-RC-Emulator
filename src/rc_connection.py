@@ -452,10 +452,12 @@ class RCConnection:
 
         except ConnectionError as e:
             self._fire_error(str(e))
+            self._usb.close()
             self._usb = None
             return False
         except Exception as e:
             self._fire_error(f"USB connection error: {e}")
+            self._usb.close()
             self._usb = None
             return False
 

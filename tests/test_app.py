@@ -15,6 +15,7 @@ from src import gamepad, usb_transport  # noqa: E402
 from src.adb_transport import UNAUTHORIZED_HELP  # noqa: E402
 from src.config_manager import ConfigManager  # noqa: E402
 from src.gui import main_window  # noqa: E402
+from src.rc_connection import RCConnection  # noqa: E402
 from tests.test_input_and_gamepad import raw  # noqa: E402
 
 FULL = raw(left_v=1684) | {'photo': True}
@@ -78,6 +79,16 @@ class Window(unittest.TestCase):
         self.wait_for(lambda: probes == [True, True] and not window._scan_running)
         self.assertEqual(window._port_combo.count(), 2)
 
+    def test_list_does_not_change_while_it_is_open(self):
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        window._port_combo.showPopup()
+        window._on_devices_scanned(
+            [{'type': 'serial', 'device': 'COM9', 'description': 'test'}], True)
+        self.assertEqual(window._port_combo.count(), 1)
+        window._port_combo.hidePopup()
+        self.wait_for(lambda: window._port_combo.count() == 2)
+
     def test_display_follows_and_centres_after_disconnect(self):
         window = self.window()
         sample = main.InputProcessor().process(FULL)
@@ -104,7 +115,7 @@ class Window(unittest.TestCase):
 
 @unittest.skipUnless(usb_transport.PYUSB_AVAILABLE, 'needs pyusb and libusb')
 class UsbScan(unittest.TestCase):
-    def test_quick_scan_remembers_the_missing_driver(self):
+    def setUp(self):
         endpoints = [mock.Mock(bmAttributes=2, bEndpointAddress=a) for a in (0x01, 0x81)]
         interface = mock.MagicMock(bInterfaceNumber=1, bInterfaceClass=0xFF,
                                    bInterfaceSubClass=0x43, bInterfaceProtocol=1)
@@ -112,27 +123,63 @@ class UsbScan(unittest.TestCase):
         device = mock.MagicMock(idVendor=0x2CA3, idProduct=0x1023, serial_number='',
                                 manufacturer='', product='', bus=1, address=2)
         device.__getitem__.return_value = [interface]
+        self.endpoint_in = endpoints[1]
+        self.endpoint_in.read.side_effect = usb_transport.usb.core.USBError('empty')
         util = usb_transport.usb.util
-
-        def scan(probe):
-            found, = usb_transport.scan_dji_usb_devices(probe_claim=probe)
-            return found['needs_zadig'], found['duml_claimable']
-
+        self.claim = mock.Mock()
+        for patch in (
+                mock.patch.object(usb_transport.usb.core, 'find', side_effect=lambda **k:
+                                  [device] if k.get('find_all') else device),
+                mock.patch.object(util, 'find_descriptor', side_effect=lambda intf, custom_match:
+                                  next(e for e in endpoints if custom_match(e))),
+                mock.patch.object(util, 'claim_interface', self.claim),
+                mock.patch.object(util, 'release_interface'),
+                mock.patch.object(util, 'dispose_resources')):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.addCleanup(usb_transport._claim_failed.clear)
         self.addCleanup(usb_transport._open_pids.clear)
-        with mock.patch.object(usb_transport.usb.core, 'find', side_effect=lambda **_: [device]), \
-                mock.patch.object(util, 'release_interface'), \
-                mock.patch.object(util, 'claim_interface', side_effect=OSError) as claim:
-            self.assertEqual(scan(False), (False, True))     # nothing known yet
-            self.assertEqual(scan(True), (True, False))
-            self.assertEqual(scan(False), (True, False))     # still known
-            claim.side_effect = None                         # driver installed
-            self.assertEqual(scan(True), (False, True))
-            self.assertEqual(scan(False), (False, True))
-            claim.reset_mock()
-            usb_transport._open_pids.add(0x1023)             # in use by the app itself
-            self.assertEqual(scan(True), (False, True))
-            claim.assert_not_called()
+
+    def scan(self, probe):
+        found, = usb_transport.scan_dji_usb_devices(probe_claim=probe)
+        return found['needs_zadig'], found['duml_claimable']
+
+    def test_quick_scan_remembers_the_missing_driver(self):
+        self.assertEqual(self.scan(False), (False, True))     # nothing known yet
+        self.claim.side_effect = OSError
+        self.assertEqual(self.scan(True), (True, False))
+        self.assertEqual(self.scan(False), (True, False))     # still known
+        self.claim.side_effect = None                         # driver installed
+        self.assertEqual(self.scan(True), (False, True))
+        self.assertEqual(self.scan(False), (False, True))
+
+    def test_failed_connect_is_remembered_too(self):
+        self.claim.side_effect = usb_transport.usb.core.USBError('no driver')
+        with self.assertRaisesRegex(ConnectionError, 'Cannot claim'):
+            usb_transport.USBBulkTransport().open(pid=0x1023)
+        self.assertEqual(self.scan(False), (True, False))
+
+    def test_scan_leaves_an_open_connection_alone(self):
+        transport = usb_transport.USBBulkTransport()
+        transport.open(pid=0x1023)
+        self.claim.reset_mock()
+        self.assertEqual(self.scan(True), (False, True))
+        self.claim.assert_not_called()
+        transport.close()
+        self.scan(True)
+        self.claim.assert_called_once()
+
+    def test_controller_that_keeps_sending_can_be_opened(self):
+        self.endpoint_in.read.side_effect = lambda *_, **__: time.sleep(0.01) or b'x'
+        start = time.monotonic()
+        usb_transport.USBBulkTransport().open(pid=0x1023)
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_failed_first_write_frees_the_interface(self):
+        connection = RCConnection()
+        with mock.patch.object(usb_transport.USBBulkTransport, 'write', side_effect=OSError):
+            self.assertFalse(connection._connect_usb(0x1023))
+        self.assertEqual(usb_transport._open_pids, set())
 
 
 if __name__ == '__main__':
