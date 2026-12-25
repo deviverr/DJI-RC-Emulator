@@ -9,6 +9,7 @@ Usage:
     pyinstaller DJI_RC_Emulator.spec --noconfirm
     or  build.bat  (Windows)  /  ./build.sh  (macOS, Linux)
 """
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -58,16 +59,16 @@ def find_vgamepad_dlls():
         return []
     arch = "x64" if platform.architecture()[0] == "64bit" else "x86"
     dlls = []
-    try:
-        import vgamepad as vg
-        pkg_dir = Path(vg.__file__).parent
+    # Locate the package without importing it: the import connects to the ViGEm
+    # driver and fails on a build machine that does not have it.
+    spec = importlib.util.find_spec('vgamepad')
+    if spec and spec.origin:
+        pkg_dir = Path(spec.origin).parent
         candidate = pkg_dir / 'win' / 'vigem' / 'client' / arch / 'ViGEmClient.dll'
         if candidate.exists():
             # Preserve directory structure so vgamepad can find it at runtime
             rel_dest = str(Path('vgamepad') / 'win' / 'vigem' / 'client' / arch)
             dlls.append((str(candidate), rel_dest))
-    except ImportError:
-        pass
     return dlls
 
 
@@ -169,7 +170,7 @@ if IS_MACOS:
             'CFBundleShortVersionString': __version__,
             'CFBundleVersion': __version__,
             'NSHighResolutionCapable': True,
-            'LSMinimumSystemVersion': '11.0',
+            'LSMinimumSystemVersion': '14.0',   # what Qt 6.12 is built for
             # macOS asks the user before letting the app talk to USB devices
             'NSHumanReadableCopyright': 'MIT License - deviver',
         },
