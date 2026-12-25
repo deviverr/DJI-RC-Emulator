@@ -2,7 +2,9 @@
 Main application window for DJI RC Emulator.
 Shows connection status, stick visualizers, axis values, and settings access.
 """
+import logging
 import sys
+import threading
 
 from PySide6.QtCore import Qt, QTimer, Signal, Slot, QRectF
 from PySide6.QtGui import QFont, QColor, QIcon, QPainter, QPen, QBrush
@@ -18,6 +20,8 @@ from src.gui.stick_widget import StickWidget
 from src.rc_connection import list_all_ports, scan_all_devices
 from src.usb_transport import is_usb_available
 
+
+logger = logging.getLogger(__name__)
 
 # Repaint rate for the stick visualiser. The RC streams far faster than any
 # display refreshes, so samples are coalesced down to this rate.
@@ -112,6 +116,7 @@ class MainWindow(QMainWindow):
     stick_data_received = Signal(dict)
     connection_changed = Signal(bool, str)
     error_received = Signal(str)
+    devices_scanned = Signal(list, bool)
     raw_packet_received = Signal(bytes)
 
     def __init__(self):
@@ -119,6 +124,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{__app_name__} v{__version__} — FPV Sim Controller")
         self.setMinimumSize(750, 560)
         self._is_connected = False
+        self._scan_running = False
+        self._scan_again = False
 
         # Set window icon (PNG first — more reliable with Qt on Windows)
         import os, sys
@@ -153,6 +160,7 @@ class MainWindow(QMainWindow):
         self._port_timer = QTimer(self)
         self._port_timer.timeout.connect(self._auto_refresh_ports)
         self._port_timer.start(3000)
+        self._refresh_ports()
 
         # Callbacks set by main.py
         self.on_connect_clicked = None
@@ -368,8 +376,6 @@ class MainWindow(QMainWindow):
         self._zadig_banner.setVisible(False)
         main_layout.addWidget(self._zadig_banner)
 
-        self._refresh_ports()
-
         # -- Sticks Display --
         sticks_group = QGroupBox("Stick Positions")
         sticks_layout = QHBoxLayout(sticks_group)
@@ -497,6 +503,9 @@ class MainWindow(QMainWindow):
         status_bar = QStatusBar()
         self.setStatusBar(status_bar)
         self._statusbar_label = QLabel("Ready — Connect your DJI RC via USB-C")
+        # Long texts are cut off instead of making the window wider
+        self._statusbar_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                            QSizePolicy.Policy.Preferred)
         status_bar.addWidget(self._statusbar_label, stretch=1)
 
         # Stats labels in status bar
@@ -516,6 +525,7 @@ class MainWindow(QMainWindow):
         self.stick_data_received.connect(self._queue_stick_data)
         self.connection_changed.connect(self._update_connection)
         self.error_received.connect(self._show_error)
+        self.devices_scanned.connect(self._on_devices_scanned)
 
     # -- Public Methods (called from main.py) --
 
@@ -524,6 +534,7 @@ class MainWindow(QMainWindow):
 
     def set_statusbar(self, text: str):
         self._statusbar_label.setText(text)
+        self._statusbar_label.setToolTip("")
 
     def set_connecting(self, connecting: bool):
         """Show pulsing amber indicator while connecting."""
@@ -562,7 +573,9 @@ class MainWindow(QMainWindow):
         thread and makes the visualiser lag behind the sticks, so rendering is
         driven by _render_timer at GUI_REFRESH_HZ instead.
         """
-        self._pending_stick_data = data
+        # A sample can still be queued when the connection has already ended
+        if self._is_connected:
+            self._pending_stick_data = data
 
     def _render_pending_stick_data(self):
         """Render the newest sample, if one arrived since the last repaint."""
@@ -633,13 +646,16 @@ class MainWindow(QMainWindow):
             self._stats_pps.setText("")
             self._stats_model.setText("")
             self._stats_elapsed.setText("")
-            # Reset stick positions
-            self._left_stick.set_position(0, 0)
-            self._right_stick.set_position(0, 0)
+            # Centre the display and drop a sample that was not drawn yet
+            self._pending_stick_data = None
+            self._update_sticks({})
 
     @Slot(str)
     def _show_error(self, message: str):
-        self._statusbar_label.setText(f"Error: {message}")
+        # Some messages are whole instructions. The bar has room for one line.
+        self._statusbar_label.setText(f"Error: {message.strip().splitlines()[0]}"
+                                      if message.strip() else "Error")
+        self._statusbar_label.setToolTip(message)
 
     # -- Internal --
 
@@ -656,7 +672,42 @@ class MainWindow(QMainWindow):
         self._refresh_ports(probe_claim=False)
 
     def _refresh_ports(self, probe_claim: bool = True):
-        """Refresh device dropdown with serial ports and USB devices."""
+        """
+        Look for devices in the background and then update the dropdown.
+
+        Not on the GUI thread: adb alone can take seconds to answer. A probing
+        scan asked for while another scan runs is done right after it.
+        """
+        if self._scan_running:
+            self._scan_again = self._scan_again or probe_claim
+            return
+        self._scan_running = True
+
+        def scan():
+            try:
+                devices = scan_all_devices(probe_claim=probe_claim)
+            except Exception:
+                logger.exception("Device scan failed")
+                devices = []
+            try:
+                self.devices_scanned.emit(devices, probe_claim)
+            except RuntimeError:
+                pass    # the window was closed meanwhile
+
+        threading.Thread(target=scan, daemon=True, name="DeviceScan").start()
+
+    @Slot(list, bool)
+    def _on_devices_scanned(self, devices: list, probed: bool):
+        self._scan_running = False
+        if self._scan_again:
+            self._scan_again = False
+            self._refresh_ports(probe_claim=True)
+        # Things may have changed during a periodic scan, see _auto_refresh_ports
+        if probed or not (self._is_connected or self._port_combo.view().isVisible()):
+            self._show_devices(devices)
+
+    def _show_devices(self, devices: list):
+        """Fill the dropdown and choose the warning banner."""
         current = self._port_combo.currentData()
         self._port_combo.blockSignals(True)
         self._port_combo.clear()
@@ -665,7 +716,7 @@ class MainWindow(QMainWindow):
         has_zadig_device = False
         needs_adb_auth = False
 
-        for dev in scan_all_devices(probe_claim=probe_claim):
+        for dev in devices:
             if dev['type'] == 'adb':
                 sn = dev.get('serial_short', '')
                 sn_part = f" S/N:{sn}" if sn else ""

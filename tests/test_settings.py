@@ -45,6 +45,13 @@ class Config(unittest.TestCase):
             self.write(data)
             self.assertEqual(ConfigManager(self.path).load(), DEFAULT_CONFIG, data)
 
+    def test_deleted_profile_stays_deleted(self):
+        manager = ConfigManager(self.path)
+        manager.load()
+        manager.update({'profiles': {'a': {}, 'b': {}}})
+        manager.update({'profiles': {'b': {}}})
+        self.assertEqual(ConfigManager(self.path).load()['profiles'], {'b': {}})
+
     def test_defaults_are_never_modified(self):
         before = json.dumps(DEFAULT_CONFIG)
         manager = ConfigManager(self.path)
@@ -74,6 +81,18 @@ class Dialog(unittest.TestCase):
         saved = deep_merge(DEFAULT_CONFIG, dialog._gather_values())
         self.assertEqual(saved['button_mapping']['photo'], '')
         self.assertEqual(self.dialog(saved)._widgets['btn_photo'].currentData(), '')
+
+    def test_profile_from_1_1_keeps_newer_settings(self):
+        config = json.loads(json.dumps(DEFAULT_CONFIG))
+        config['auto_connect'] = False
+        config['profiles'] = {'old': {'button_mapping': {'camera_up': 'X'}}}
+        dialog = self.dialog(config)
+        dialog._profile_list.setCurrentRow(0)
+        dialog._load_profile()
+        values = dialog._gather_values()
+        self.assertEqual(values['button_mapping'],
+                         {**DEFAULT_CONFIG['button_mapping'], 'camera_up': 'X'})
+        self.assertFalse(values['auto_connect'])
 
     def test_opening_and_applying_changes_nothing(self):
         config = json.loads(json.dumps(DEFAULT_CONFIG))

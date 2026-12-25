@@ -13,6 +13,7 @@ import logging
 import os
 import platform
 import sys
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,13 @@ except ImportError:
     logger.info("pyusb not installed — USB bulk mode unavailable")
 
 
+# Scanning and connecting run in different threads. The lock stops a probing
+# scan from holding the interface at the moment a connection wants it.
+_usb_lock = threading.RLock()
+_open_pids: set[int] = set()        # interfaces this app is using right now
+_claim_failed: set[int] = set()     # result of the last probe, for quick scans
+
+
 def claim_help_text() -> str:
     """Platform-specific guidance shown when the DUML interface can't be claimed."""
     if sys.platform == 'win32':
@@ -197,7 +205,11 @@ def scan_dji_usb_devices(probe_claim: bool = True) -> list[dict]:
     """
     if not PYUSB_AVAILABLE:
         return []
+    with _usb_lock:
+        return _scan_dji_usb_devices(probe_claim)
 
+
+def _scan_dji_usb_devices(probe_claim: bool) -> list[dict]:
     results = []
     try:
         devices = usb.core.find(find_all=True, idVendor=DJI_VENDOR_ID, backend=_backend)
@@ -263,20 +275,24 @@ def scan_dji_usb_devices(probe_claim: bool = True) -> list[dict]:
                         if intf_info['is_duml']:
                             info['duml_interface'] = intf.bInterfaceNumber
 
-                            if probe_claim:
+                            if probe_claim and dev.idProduct not in _open_pids:
                                 # Test if we can claim it
                                 try:
                                     usb.util.claim_interface(dev, intf.bInterfaceNumber)
                                     usb.util.release_interface(dev, intf.bInterfaceNumber)
                                     intf_info['claimable'] = True
                                     info['duml_claimable'] = True
+                                    _claim_failed.discard(dev.idProduct)
                                 except Exception:
                                     info['needs_zadig'] = True
+                                    _claim_failed.add(dev.idProduct)
                             else:
-                                # Assume usable — the connect attempt reports the
-                                # real answer, and probing costs a claim cycle.
-                                intf_info['claimable'] = True
-                                info['duml_claimable'] = True
+                                # Not probed: repeat the last known answer
+                                usable = (dev.idProduct in _open_pids
+                                          or dev.idProduct not in _claim_failed)
+                                intf_info['claimable'] = usable
+                                info['duml_claimable'] = usable
+                                info['needs_zadig'] = not usable
 
                         info['interfaces'].append(intf_info)
                 except Exception as e:
@@ -311,6 +327,10 @@ class USBBulkTransport:
         return self._dev is not None and self._claimed
 
     @property
+    def pid(self) -> int | None:
+        return self._dev.idProduct if self._dev else None
+
+    @property
     def port(self) -> str:
         if self._dev:
             pid = self._dev.idProduct
@@ -333,6 +353,12 @@ class USBBulkTransport:
             raise ConnectionError(
                 "USB support not available. Install: pip install pyusb libusb"
             )
+        with _usb_lock:
+            self._open(vid, pid)
+            _open_pids.add(self._dev.idProduct)
+            _claim_failed.discard(self._dev.idProduct)
+
+    def _open(self, vid: int, pid: int | None) -> None:
 
         # Find the device
         if pid is not None:
@@ -430,6 +456,8 @@ class USBBulkTransport:
 
     def close(self):
         """Release the USB interface and close the device."""
+        if self._dev:
+            _open_pids.discard(self._dev.idProduct)
         if self._dev and self._claimed:
             try:
                 usb.util.release_interface(self._dev, self._intf_number)

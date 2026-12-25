@@ -12,7 +12,7 @@ macOS offers one userspace route to publishing a HID device: **IOHIDUserDevice**
 signature carries `com.apple.developer.hid.virtual.device`. Without it
 `IOHIDUserDeviceCreate` returns `NULL` — no error, no fallback.
 
-Tested on macOS 27 (Tahoe), Apple Silicon:
+Tested on macOS 27, Apple Silicon:
 
 | Attempt | Result |
 |---------|--------|

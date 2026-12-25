@@ -47,7 +47,8 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 - **Setup wizard** — first-run tutorial with dependency checks
 - **Persistent config** — settings are kept in `config.json` in
   `%APPDATA%\DJI RC Emulator` (Windows) or
-  `~/Library/Application Support/DJI RC Emulator` (macOS)
+  `~/Library/Application Support/DJI RC Emulator` (macOS). From source, a
+  `config.json` in the project folder is used instead if there is one
 
 ---
 
@@ -274,7 +275,7 @@ and switches to `packaging/entitlements-hid.plist`. See
   not `unauthorized`
 - Enable developer mode and USB debugging on the controller, replug, and accept
   the prompt on its screen
-- Pick the entry marked **(real-time)** in the device dropdown
+- Pick your controller in the device dropdown; ADB entries are marked **(real-time)**
 
 ### RC not detected
 - USB-C must be in the **bottom port** (not top/side)

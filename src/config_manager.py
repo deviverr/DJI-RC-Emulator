@@ -173,6 +173,8 @@ class ConfigManager:
     def update(self, updates: dict):
         """Merge updates into config and save."""
         self._config = deep_merge(self._config, updates)
+        if 'profiles' in updates:   # merging would bring deleted profiles back
+            self._config['profiles'] = updates['profiles']
         self.save()
 
     def reset(self):

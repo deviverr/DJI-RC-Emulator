@@ -1,9 +1,11 @@
 """RCConnection against simulated controllers."""
 import threading
+import time
 import unittest
 from unittest import mock
 
 from src import duml, rc_connection
+from src.adb_transport import ADBJoystickTransport
 from src.rc_connection import RCConnection
 from tests.test_duml import (
     CENTERS, RM330_CALIBRATION, calibration_response, raw_response, scaled_response,
@@ -12,7 +14,7 @@ from tests.test_duml import (
 
 class FakeRM330:
     """Answers DUML over 'USB': 0xF5 is live, 0x01 is the register that lags."""
-    port, is_open = 'USB:DJI RC (RM330)', True
+    port, is_open, pid = 'USB:DJI RC (RM330)', True, 0x1023
 
     def __init__(self, raw_supported=True):
         self.raw_supported, self.replies, self.tick = raw_supported, [], 0
@@ -93,15 +95,78 @@ class Connection(unittest.TestCase):
         self.assertTrue(frames[-1]['photo'])         # buttons merged from 0x01
 
     def test_usb_falls_back_to_the_scaled_register(self):
-        with mock.patch.object(rc_connection, 'USBBulkTransport', lambda: FakeRM330(False)):
-            connection, frames = self.run_until_frames({'type': 'usb', 'pid': 0x0047})
-        self.assertFalse(connection._use_raw_sticks)
-        self.assertEqual({f['left_v'] for f in frames}, {1500})
+        """No answer on 0xF5, or a model whose channel order was never measured."""
+        for raw_supported, pid in ((False, 0x1023), (True, 0x0047)):
+            def transport():
+                fake = FakeRM330(raw_supported)
+                fake.pid = pid
+                return fake
+            with self.subTest(pid=pid), \
+                    mock.patch.object(rc_connection, 'USBBulkTransport', transport):
+                connection, frames = self.run_until_frames({'type': 'usb', 'pid': pid})
+                self.assertFalse(connection._use_raw_sticks)
+                self.assertEqual({f['left_v'] for f in frames}, {1500})
 
     def test_serial(self):
         with mock.patch.object(rc_connection.serial, 'Serial', FakeSerial):
             _, frames = self.run_until_frames({'type': 'serial', 'port': 'COM9'})
         self.assertEqual((frames[0]['right_h'], frames[0]['left_v']), (364, 1684))
+
+    def test_auto_detect_prefers_adb_and_reconnects_when_the_stream_dies(self):
+        opened = []
+
+        class FakeAdb(ADBJoystickTransport):
+            """Sends one frame, as a controller nobody touches would."""
+            alive, port, model_name = True, 'ADB:RC', 'RC'
+            is_open = property(lambda self: self.alive)
+
+            def open(self, serial=None):
+                opened.append(self)
+                self._axes['left_v'] = 1684
+                self._last_frame = self._snapshot()
+
+            def close(self):
+                self.alive = False
+
+        connection, frames, states = RCConnection(), [], []
+        connection._reconnect_interval = 0.01
+        connection.on_stick_data = frames.append
+        connection.on_connection_changed = lambda up, port: states.append(up)
+        serial_port = mock.Mock(return_value='COM9')
+        with mock.patch.multiple(rc_connection, ADBJoystickTransport=FakeAdb,
+                                 is_adb_available=lambda: True, find_dji_port=serial_port,
+                                 scan_adb_devices=lambda **_: [{'serial': 'RC'}]):
+            connection.start()
+            try:
+                self.wait_for(lambda: len(frames) > 5)       # repeated without new events
+                self.assertEqual(connection._packet_count, 0)
+                opened[0].alive = False
+                self.wait_for(lambda: len(opened) == 2 and states[-1])
+            finally:
+                connection.stop()
+        self.assertEqual(states, [True, False, True, False])
+        self.assertEqual({f['left_v'] for f in frames}, {1684})
+        serial_port.assert_not_called()
+
+    def test_silent_usb_controller_is_dropped(self):
+        connection = RCConnection()
+        connection._usb = mock.Mock()
+        connection._usb.read.return_value = None
+        with self.assertRaisesRegex(OSError, 'No data'):
+            connection._poll_loop_usb()
+
+    def test_buttons_are_not_carried_into_a_new_connection(self):
+        connection = RCConnection()
+        connection._last_buttons = {'photo': True}
+        with mock.patch.object(rc_connection, 'USBBulkTransport', FakeRM330):
+            self.assertTrue(connection._connect_usb(0x1023))
+        self.assertEqual(connection._last_buttons, {})
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, 'timed out')
+            time.sleep(0.005)
 
     def test_connection_finished_after_stop_is_closed(self):
         connection, transport = RCConnection(), FakeRM330()

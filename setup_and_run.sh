@@ -13,11 +13,12 @@ if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
     exit 1
 fi
 
-if [ ! -d "$VENV_DIR" ]; then
+if [ ! -e "$VENV_DIR/.installed" ]; then
     echo "Creating virtual environment..."
     "$PYTHON_BIN" -m venv "$VENV_DIR"
     "$VENV_DIR/bin/python" -m pip install --upgrade pip
     "$VENV_DIR/bin/python" -m pip install -r requirements.txt
+    touch "$VENV_DIR/.installed"    # only reached when the install succeeded
 fi
 
 # libusb is required to talk to smart controllers over USB bulk.

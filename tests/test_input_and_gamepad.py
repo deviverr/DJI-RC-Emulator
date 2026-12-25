@@ -1,5 +1,8 @@
 """From raw stick values to what the virtual gamepad is told."""
+import os
 import struct
+import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -88,8 +91,31 @@ class Mapping(unittest.TestCase):
         device.left_joystick.assert_called_once_with(0, 32767)
         device.right_joystick.assert_called_once_with(-32767, 0)
         device.press_button.assert_called_once_with('XUSB_GAMEPAD_A')
-        self.assertEqual(device.release_button.call_count, len(gamepad.XBOX_BUTTONS))
+        self.assertEqual({c.args[0] for c in device.release_button.call_args_list},
+                         set(gamepad.XBOX_BUTTONS.values()))
         device.update.assert_called_once_with()
+
+
+@unittest.skipIf(sys.platform == 'win32', 'the bridge is a macOS program')
+class BridgeStart(unittest.TestCase):
+    def start(self, script):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'bridge')
+            with open(path, 'w') as f:
+                f.write('#!/bin/sh\n' + script)
+            os.chmod(path, 0o755)
+            bridge = gamepad_macos.BridgeGamepad(path)
+            with mock.patch.object(gamepad_macos, 'BRIDGE_START_TIMEOUT', 0.5):
+                bridge.open()
+            self.addCleanup(bridge.close)
+            return bridge
+
+    def test_answers(self):
+        self.assertTrue(self.start('echo READY pad; cat >/dev/null').is_open)
+        with self.assertRaisesRegex(RuntimeError, 'REFUSED'):
+            self.start('echo REFUSED >&2; exit 2')
+        with self.assertRaisesRegex(RuntimeError, 'did not answer'):
+            self.start('exec sleep 20')
 
 
 class HidReport(unittest.TestCase):

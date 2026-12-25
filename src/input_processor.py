@@ -132,6 +132,12 @@ class InputProcessor:
         # Previous scroll value for edge-triggered detection
         self._prev_scroll = 0.0
 
+    def reset(self):
+        """Forget the previous samples, for use when the connection ends."""
+        self._smoothed.clear()
+        self._smooth_init.clear()
+        self._prev_scroll = 0.0
+
     def _apply_smoothing(self, axis: str, value: float) -> float:
         """Apply exponential moving average smoothing to an axis value."""
         alpha = self.smoothing.get(axis, 0.0)

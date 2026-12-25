@@ -199,8 +199,6 @@ class Application:
     def _auto_connect(self):
         """Start the RC connection without waiting for a click on Connect."""
         logger.info("Auto-connect enabled — searching for an RC")
-        if self.window:
-            self.window.set_statusbar("Auto-connect: searching for a DJI RC...")
         self._on_connect(None)
 
     def _on_connect(self, device_info: dict | None):
@@ -214,7 +212,8 @@ class Application:
             self.rc.set_port_override(device_info)
         self.rc.start()
         if self.window:
-            self.window.set_statusbar("Connecting...")
+            if GAMEPAD_AVAILABLE:   # else keep the text on how to install it
+                self.window.set_statusbar("Searching for a DJI RC...")
             self.window.set_connecting(True)
 
     def _on_disconnect(self):
@@ -240,7 +239,12 @@ class Application:
                 self.window.stick_data_received.emit(processed)
 
     def _on_connection_changed(self, connected: bool, port: str):
-        """Called from RC thread on connect/disconnect."""
+        """Called on connect/disconnect, from the RC thread or from stop()."""
+        if not connected:
+            # Let go of everything: a game would otherwise keep flying with the
+            # last stick position and the last held button.
+            self.input_proc.reset()
+            self.gamepad.push({})
         if self.window:
             self.window.connection_changed.emit(connected, port)
 

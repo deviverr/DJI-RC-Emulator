@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
 )
 
+from src.config_manager import deep_merge
 from src.gui.stick_widget import ExpoPreviewWidget
 from src.input_processor import STICK_AXES, TRIGGER_SOURCE_AXES, AXIS_RIGHT_H, AXIS_RIGHT_V, AXIS_LEFT_H, AXIS_LEFT_V
 from src.gamepad import XBOX_BUTTONS, RC_BUTTON_SOURCES
@@ -822,7 +823,8 @@ class SettingsDialog(QDialog):
             return
         # Temporarily replace config with profile snapshot and reload widgets
         old_config = self._config
-        self._config = copy.deepcopy(snapshot)
+        # Profiles from older versions lack newer settings: keep the current ones
+        self._config = deep_merge(copy.deepcopy(old_config), snapshot)
         self._load_values()
         self._config = old_config
         self._active_profile = name

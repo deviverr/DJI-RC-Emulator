@@ -16,6 +16,7 @@ import ctypes
 import ctypes.util
 import logging
 import os
+import select
 import struct
 import subprocess
 import sys
@@ -245,6 +246,7 @@ class MacVirtualGamepad:
 # app drives it instead of trying to create the device itself.
 
 BRIDGE_APP_NAME = "DJI RC Bridge.app"
+BRIDGE_START_TIMEOUT = 5.0     # seconds
 BRIDGE_BINARY_SUBPATH = os.path.join("Contents", "MacOS", "DJI RC Bridge")
 
 
@@ -312,6 +314,12 @@ class BridgeGamepad:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, bufsize=0,
         )
+
+        # The app is waiting on this, so do not trust the bridge to answer
+        if not select.select([self._proc.stdout], [], [], BRIDGE_START_TIMEOUT)[0]:
+            self._proc.kill()
+            self.close()
+            raise RuntimeError(f"{BRIDGE_APP_NAME} did not answer.")
 
         status = self._proc.stdout.readline().decode('utf-8', 'replace').strip()
         if status.startswith("READY"):

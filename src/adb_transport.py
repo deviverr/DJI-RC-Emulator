@@ -273,6 +273,11 @@ class ADBJoystickTransport:
         self._buttons: dict[int, bool] = {}
         self._hat = {'x': 0, 'y': 0}
 
+        # Newest complete frame. The lock keeps on_data from running in the
+        # reader and in repeat_last_frame() at the same time.
+        self._last_frame: dict | None = None
+        self._emit_lock = threading.Lock()
+
         self.on_data = None
         self.on_error = None
 
@@ -391,8 +396,10 @@ class ADBJoystickTransport:
                         dirty = True
                 elif ev_type == EV_SYN and dirty:
                     dirty = False
-                    if self.on_data:
-                        self.on_data(self._snapshot())
+                    with self._emit_lock:
+                        self._last_frame = self._snapshot()
+                        if self.on_data:
+                            self.on_data(self._last_frame)
         except Exception as e:
             if not self._stop.is_set() and self.on_error:
                 self.on_error(f"ADB joystick stream ended: {e}")
@@ -400,6 +407,17 @@ class ADBJoystickTransport:
 
         if not self._stop.is_set() and self.on_error:
             self.on_error("ADB joystick stream closed — controller disconnected?")
+
+    def repeat_last_frame(self, callback):
+        """
+        Hand the newest frame to callback again.
+
+        getevent only reports changes, while smoothing, the scroll buttons and
+        the display expect a steady stream of samples, as DUML polling gives.
+        """
+        with self._emit_lock:
+            if self._last_frame is not None and self.is_open:
+                callback(self._last_frame)
 
     def _apply_abs(self, code: int, value: int) -> bool:
         """Store one absolute axis. Returns True if it belongs to a mapped axis."""
