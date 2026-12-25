@@ -22,7 +22,7 @@ if errorlevel 1 (
 pyinstaller --version >nul 2>&1
 if errorlevel 1 (
     echo PyInstaller not found. Installing...
-    pip install pyinstaller>=6.0
+    pip install "pyinstaller>=6.0"
     if errorlevel 1 (
         echo Failed to install PyInstaller.
         pause

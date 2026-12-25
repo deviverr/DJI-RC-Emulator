@@ -12,6 +12,7 @@ venv/
 .setup_done
 config.json
 .claude/
-6.0
-test_core.py
-test_usb.py
+*.provisionprofile
+*.p12
+xcuserdata/
+xcode/build/

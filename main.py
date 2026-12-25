@@ -6,17 +6,19 @@ virtual gamepad, and GUI.
 import sys
 import os
 import logging
+import time
 
 from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtCore import QTimer
 
 from src.version import __version__, __app_name__
 from src.config_manager import ConfigManager
 from src.rc_connection import RCConnection
 from src.input_processor import InputProcessor
-from src.gamepad import VirtualGamepad, VGAMEPAD_AVAILABLE
+from src.gamepad import VirtualGamepad, GAMEPAD_AVAILABLE, BACKEND, unavailable_message
 from src.usb_transport import load_custom_pids
+from src.gui import UI_FONT_FAMILY
 from src.gui.main_window import MainWindow
 from src.gui.settings_dialog import SettingsDialog
 from src.gui.setup_wizard import (
@@ -30,6 +32,9 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 logger = logging.getLogger("main")
+
+# Upper bound on how often RC samples are handed to the GUI thread.
+GUI_EMIT_INTERVAL = 1.0 / 60.0
 
 
 class Application:
@@ -57,20 +62,31 @@ class Application:
 
         self.window: MainWindow | None = None
         self._icon_path: str | None = None
+        self._last_gui_emit = 0.0
 
     def run(self) -> int:
-        # Set Windows App User Model ID so the taskbar shows the correct icon
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                'deviver.DJIRCEmulator.1'
-            )
-        except Exception:
-            pass
+        # Windows: set the App User Model ID so the taskbar shows the correct icon
+        if sys.platform == 'win32':
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                    'deviver.DJIRCEmulator.1'
+                )
+            except Exception:
+                pass
+
+        # macOS: name the process so the menu bar shows the app name, not "Python"
+        if sys.platform == 'darwin':
+            os.environ.setdefault('QT_MAC_WANTS_LAYER', '1')
 
         app = QApplication(sys.argv)
         app.setApplicationName(__app_name__)
         app.setApplicationVersion(__version__)
+        # Use the platform's native UI font rather than hard-coding Segoe UI.
+        # Start from the current font: a bare QFont(family) is 12 pt everywhere.
+        font = QFont(app.font())
+        font.setFamily(UI_FONT_FAMILY)
+        app.setFont(font)
 
         # Set application icon (prefer PNG — more reliable with Qt)
         if getattr(sys, 'frozen', False):
@@ -117,15 +133,19 @@ class Application:
         self.gamepad.on_error = self._on_error
 
         # Initialize virtual gamepad
-        if not VGAMEPAD_AVAILABLE:
-            self.window.set_gamepad_status("MISSING: Install ViGEm")
-            self.window.set_statusbar(
-                "ViGEm Bus Driver not found — install from github.com/nefarius/ViGEmBus/releases"
-            )
+        if not GAMEPAD_AVAILABLE:
+            if sys.platform == 'win32':
+                self.window.set_gamepad_status("MISSING: Install ViGEm")
+            else:
+                self.window.set_gamepad_status("Unavailable — visualiser only")
+            self.window.set_statusbar(unavailable_message())
         elif self.gamepad.initialize():
-            self.window.set_gamepad_status("Xbox 360 Controller ready")
+            if BACKEND == "vigem":
+                self.window.set_gamepad_status("Xbox 360 Controller ready")
+            else:
+                self.window.set_gamepad_status("Virtual HID gamepad ready")
         else:
-            self.window.set_gamepad_status("Failed to initialize")
+            self.window.set_gamepad_status("Unavailable — visualiser only")
 
         # Stats timer — update stats bar once per second
         self._stats_timer = QTimer()
@@ -136,6 +156,11 @@ class Application:
         app.aboutToQuit.connect(self._cleanup)
 
         self.window.show()
+
+        # Auto-connect on launch. RCConnection retries on its own interval, so
+        # this also picks up an RC plugged in after the app is already open.
+        if self.config.get('auto_connect', True):
+            QTimer.singleShot(0, self._auto_connect)
 
         # Force-set Win32 HICON on the HWND (ensures taskbar + title bar icon)
         self._force_win32_icon()
@@ -171,6 +196,11 @@ class Application:
         except Exception:
             pass
 
+    def _auto_connect(self):
+        """Start the RC connection without waiting for a click on Connect."""
+        logger.info("Auto-connect enabled — searching for an RC")
+        self._on_connect(None)
+
     def _on_connect(self, device_info: dict | None):
         """Handle connect button click. device_info is None (auto) or a dict."""
         if device_info is None:
@@ -182,7 +212,8 @@ class Application:
             self.rc.set_port_override(device_info)
         self.rc.start()
         if self.window:
-            self.window.set_statusbar("Connecting...")
+            if GAMEPAD_AVAILABLE:   # else keep the text on how to install it
+                self.window.set_statusbar("Searching for a DJI RC...")
             self.window.set_connecting(True)
 
     def _on_disconnect(self):
@@ -193,16 +224,27 @@ class Application:
         """Called from RC thread with raw stick data. Process and push to gamepad."""
         processed = self.input_proc.process(raw_data)
 
-        # Push directly to ViGEm — no background thread, no lock contention
+        # Push every sample to the virtual gamepad — no background thread,
+        # no lock contention, no dropped input.
         if self.gamepad.is_initialized:
             self.gamepad.push(processed)
 
-        # Update GUI (thread-safe via signal)
+        # The GUI only needs display-rate updates. The RC streams ~300 packets/s;
+        # queueing a cross-thread signal for each one floods the event loop and
+        # makes the visualiser lag behind the sticks.
         if self.window:
-            self.window.stick_data_received.emit(processed)
+            now = time.monotonic()
+            if now - self._last_gui_emit >= GUI_EMIT_INTERVAL:
+                self._last_gui_emit = now
+                self.window.stick_data_received.emit(processed)
 
     def _on_connection_changed(self, connected: bool, port: str):
-        """Called from RC thread on connect/disconnect."""
+        """Called on connect/disconnect, from the RC thread or from stop()."""
+        if not connected:
+            # Let go of everything: a game would otherwise keep flying with the
+            # last stick position and the last held button.
+            self.input_proc.reset()
+            self.gamepad.push({})
         if self.window:
             self.window.connection_changed.emit(connected, port)
 

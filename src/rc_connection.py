@@ -14,16 +14,28 @@ from src.duml import (
     build_enable_simulator, build_read_sticks, read_packet,
     extract_packet_from_bytes, extract_all_packets_from_bytes,
     parse_stick_data, STICK_RESPONSE_LENGTHS,
+    build_read_raw_sticks, build_read_calibration,
+    parse_raw_sticks, parse_calibration, raw_channels_to_sticks,
 )
 from src.usb_transport import (
     USBBulkTransport, scan_dji_usb_devices, is_usb_available,
     DJI_PRODUCT_IDS,
+)
+from src.adb_transport import (
+    ADBJoystickTransport, scan_adb_devices, is_adb_available, UNAUTHORIZED_HELP,
 )
 
 logger = logging.getLogger(__name__)
 
 # Strings to search for in USB serial port descriptions
 PORT_IDENTIFIERS = ["For Protocol", "RM330", "DJI"]
+
+# USB product IDs whose raw ADC register is known to be live, with the channel
+# order and polarity in duml.py: the DJI RC (RM330).
+RAW_STICK_PIDS = {0x1023}
+
+# How often the last ADB frame is repeated while the controller sends nothing
+ADB_REPEAT_INTERVAL = 0.01
 
 
 def find_dji_port() -> str | None:
@@ -68,12 +80,35 @@ def list_all_ports() -> list[dict]:
     return result
 
 
-def scan_all_devices() -> list[dict]:
+def scan_all_devices(probe_claim: bool = True) -> list[dict]:
     """
     Scan for all DJI devices — both serial ports and USB bulk devices.
     Returns unified list with 'type' field ('serial' or 'usb').
+
+    probe_claim is forwarded to scan_dji_usb_devices; pass False for cheap
+    periodic refreshes that must not disturb an interface in use.
     """
     devices = []
+
+    # ADB joystick devices. Listed first because on smart controllers this is
+    # the only transport that delivers stick data in real time — the DUML
+    # register behind the USB bulk interface refreshes at about 1 Hz.
+    if is_adb_available():
+        for dev in scan_adb_devices(include_unauthorized=True):
+            model = dev['model'].replace('_', ' ') or dev['product'] or 'DJI Controller'
+            authorized = dev['state'] == 'device'
+            devices.append({
+                'type': 'adb',
+                'device': f"ADB:{dev['serial']}",
+                'description': (f"{model} (real-time)" if authorized
+                                else f"{model} — authorise USB debugging"),
+                'serial': dev['serial'],
+                'serial_short': dev['serial'][:10] + ('...' if len(dev['serial']) > 10 else ''),
+                'model': model,
+                'authorized': authorized,
+                'needs_auth': not authorized,
+                'is_dji': True,
+            })
 
     # Serial ports
     for port in serial.tools.list_ports.comports(include_links=True):
@@ -91,7 +126,7 @@ def scan_all_devices() -> list[dict]:
 
     # USB bulk devices
     if is_usb_available():
-        for usb_dev in scan_dji_usb_devices():
+        for usb_dev in scan_dji_usb_devices(probe_claim=probe_claim):
             sn = usb_dev.get('serial', '')
             sn_short = sn[:10] + '...' if len(sn) > 10 else sn
             devices.append({
@@ -128,7 +163,8 @@ class RCConnection:
     def __init__(self):
         self._serial: serial.Serial | None = None
         self._usb: USBBulkTransport | None = None
-        self._active_transport: str = ""  # "serial" or "usb"
+        self._adb: ADBJoystickTransport | None = None
+        self._active_transport: str = ""  # "serial", "usb" or "adb"
         self._thread: Thread | None = None
         self._stop_event = Event()
         self._device_override: dict | None = None  # {"type": "serial"/"usb", ...}
@@ -138,6 +174,11 @@ class RCConnection:
 
         # Packet format override: None (auto), "38-byte", or "32-byte"
         self._format_override: str | None = None
+
+        # Raw-ADC fast path (cmd_id 0xF5). Selected per device at connect time.
+        self._use_raw_sticks = False
+        self._calibration: list[tuple[int, int, int] | None] | None = None
+        self._last_buttons: dict = {}
 
         # Stats tracking
         self._packet_count = 0
@@ -163,6 +204,8 @@ class RCConnection:
             return self._serial.port
         if self._active_transport == "usb" and self._usb and self._usb.is_open:
             return self._usb.port
+        if self._active_transport == "adb" and self._adb and self._adb.is_open:
+            return self._adb.port
         return ""
 
     @property
@@ -236,6 +279,12 @@ class RCConnection:
             except Exception:
                 pass
             self._usb = None
+        if self._adb:
+            try:
+                self._adb.close()
+            except Exception:
+                pass
+            self._adb = None
         self._active_transport = ""
         if self._connected:
             self._connected = False
@@ -253,6 +302,14 @@ class RCConnection:
     def _fire_stick_data(self, data: dict):
         self._packet_count += 1
         self._update_stats()
+        if self.on_stick_data:
+            try:
+                self.on_stick_data(data)
+            except Exception:
+                pass
+
+    def _repeat_stick_data(self, data: dict):
+        """Like _fire_stick_data, but not counted as a packet."""
         if self.on_stick_data:
             try:
                 self.on_stick_data(data)
@@ -289,12 +346,23 @@ class RCConnection:
         override = self._device_override
 
         if override:
-            if override.get('type') == 'usb':
+            if override.get('type') == 'adb':
+                return self._connect_adb(serial=override.get('serial'))
+            elif override.get('type') == 'usb':
                 return self._connect_usb(pid=override.get('pid'))
             elif override.get('type') == 'serial':
                 return self._connect_serial(port=override.get('port'))
 
-        # Auto-detect: try serial first, then USB
+        # Auto-detect. ADB first: on smart controllers it is the only transport
+        # that reports stick movement in real time.
+        if is_adb_available():
+            if scan_adb_devices():
+                if self._connect_adb(serial=None):
+                    return True
+            elif scan_adb_devices(include_unauthorized=True):
+                # Do not drop to the 1 Hz DUML path without saying why.
+                self._fire_error(UNAUTHORIZED_HELP)
+
         serial_port = find_dji_port()
         if serial_port:
             return self._connect_serial(port=serial_port)
@@ -363,6 +431,11 @@ class RCConnection:
             except Exception:
                 pass
 
+            self._last_buttons = {}   # nothing is held on a fresh connection
+            self._use_raw_sticks = self._probe_raw_sticks()
+            if self._use_raw_sticks:
+                self._read_calibration()
+
             self._active_transport = "usb"
             self._connected = True
             self._connect_time = time.time()
@@ -379,12 +452,95 @@ class RCConnection:
 
         except ConnectionError as e:
             self._fire_error(str(e))
+            self._usb.close()
             self._usb = None
             return False
         except Exception as e:
             self._fire_error(f"USB connection error: {e}")
+            self._usb.close()
             self._usb = None
             return False
+
+    def _connect_adb(self, serial: str | None = None) -> bool:
+        """Connect to the controller's joystick node over ADB."""
+        try:
+            self._adb = ADBJoystickTransport()
+            self._adb.on_data = self._fire_stick_data
+            self._adb.on_error = self._fire_error
+            self._adb.open(serial=serial)
+
+            self._active_transport = "adb"
+            self._connected = True
+            self._connect_time = time.time()
+            self._last_stats_time = self._connect_time
+            self._last_stats_count = 0
+            self._packet_count = 0
+            self._model_name = self._adb.model_name
+            self._fire_connection_changed(True, self._adb.port)
+            return True
+
+        except ConnectionError as e:
+            self._fire_error(str(e))
+            self._adb = None
+            return False
+        except Exception as e:
+            self._fire_error(f"ADB connection error: {e}")
+            self._adb = None
+            return False
+
+    def _wait_loop_adb(self):
+        """
+        ADB transport is event-driven: the reader thread fires on_data itself,
+        so this repeats the last frame in between and watches for the stream dying.
+        """
+        while not self._stop_event.is_set():
+            if not self._adb or not self._adb.is_open:
+                raise OSError("ADB joystick stream stopped")
+            self._adb.repeat_last_frame(self._repeat_stick_data)
+            self._stop_event.wait(ADB_REPEAT_INTERVAL)
+
+    def _read_calibration(self):
+        """Fetch per-channel stick calibration so raw ADC counts can be scaled."""
+        self._calibration = None
+        deadline = time.time() + 0.5
+        while time.time() < deadline:
+            try:
+                self._usb.write(build_read_calibration())
+                raw = self._usb.read(512, timeout=50)
+            except Exception:
+                return
+            if not raw:
+                continue
+            for packet in extract_all_packets_from_bytes(raw):
+                calibration = parse_calibration(packet)
+                if calibration:
+                    self._calibration = calibration
+                    logger.info("Stick calibration: %s", calibration)
+                    return
+        logger.info("No stick calibration available — using default ADC scaling")
+
+    def _probe_raw_sticks(self) -> bool:
+        """
+        Decide whether to read the raw-ADC register instead of the scaled one.
+
+        Only for controllers it was measured on: the channel order and the
+        inverted left stick are wiring details that other models need not share.
+        """
+        if self._usb.pid not in RAW_STICK_PIDS:
+            logger.info("Using scaled stick register (0x01)")
+            return False
+        deadline = time.time() + 0.6
+        while time.time() < deadline:
+            try:
+                self._usb.write(build_read_raw_sticks())
+                raw = self._usb.read(512, timeout=20)
+            except Exception:
+                break
+            if raw and any(parse_raw_sticks(p) for p in extract_all_packets_from_bytes(raw)):
+                logger.info("Using raw ADC stick register (0xF5) — real-time source")
+                return True
+        logger.info("Raw stick register did not answer — using scaled register (0x01)")
+        return False
 
     def _run(self):
         """Main connection loop: connect, poll, reconnect on failure."""
@@ -399,6 +555,8 @@ class RCConnection:
                     self._poll_loop_serial()
                 elif self._active_transport == "usb":
                     self._poll_loop_usb()
+                elif self._active_transport == "adb":
+                    self._wait_loop_adb()
             except (serial.SerialException, OSError) as e:
                 self._fire_error(f"Connection lost: {e}")
             except Exception as e:
@@ -407,6 +565,10 @@ class RCConnection:
             self._close_transport()
             if not self._stop_event.is_set():
                 self._stop_event.wait(self._reconnect_interval)
+
+        # stop() gives up waiting after a few seconds. If a slow connection
+        # attempt succeeded after that, nobody else would close it.
+        self._close_transport()
 
     def _try_parse_stick(self, packet: bytes) -> dict | None:
         """Parse stick data, respecting format override."""
@@ -457,6 +619,8 @@ class RCConnection:
         max_consecutive_timeouts = 100
         last_enable_time = time.time()
         enable_interval = 3.0
+        last_button_poll = 0.0
+        button_interval = 0.2
         use_active_poll = True   # RM330/RC2 need explicit read_sticks requests
         passive_timeout_count = 0
         max_passive_tries = 5   # brief passive check before active fallback
@@ -480,7 +644,15 @@ class RCConnection:
 
                 # In active mode, explicitly request stick data
                 if use_active_poll:
-                    self._usb.write(build_read_sticks())
+                    if self._use_raw_sticks:
+                        self._usb.write(build_read_raw_sticks())
+                        # The raw register carries no button state, so fold in a
+                        # slower query for the scaled packet that does.
+                        if now - last_button_poll >= button_interval:
+                            last_button_poll = now
+                            self._usb.write(build_read_sticks())
+                    else:
+                        self._usb.write(build_read_sticks())
 
                 # Read — minimal timeout for lowest latency
                 raw = self._usb.read(512, timeout=10)
@@ -536,7 +708,27 @@ class RCConnection:
                     total_packets += 1
                     self._fire_raw_packet(packet)
 
+                    if self._use_raw_sticks:
+                        counts = parse_raw_sticks(packet)
+                        if counts:
+                            total_stick_packets += 1
+                            if total_stick_packets == 1:
+                                logger.info("Receiving stick data from RC (raw ADC)")
+                            frame = raw_channels_to_sticks(counts, self._calibration)
+                            frame.update(self._last_buttons)
+                            self._fire_stick_data(frame)
+                            continue
+
                     data = self._try_parse_stick(packet)
+                    if data and self._use_raw_sticks:
+                        # Scaled packet in raw mode: keep only the button state
+                        self._last_buttons = {
+                            key: data[key] for key in
+                            ('c1', 'c2', 'photo', 'video', 'fn', 'btn_raw')
+                            if key in data
+                        }
+                        continue
+
                     if data:
                         total_stick_packets += 1
                         if total_stick_packets == 1:

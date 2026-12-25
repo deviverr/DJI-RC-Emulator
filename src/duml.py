@@ -90,6 +90,13 @@ CMD_TYPE_REQUEST = 0x40
 CMD_SET_RC = 0x06
 CMD_ID_READ_STICKS = 0x01
 CMD_ID_ENABLE_SIM = 0x24
+# Raw ADC channel counts. On an RM330 this register updates at roughly 160 Hz
+# (measured: 6.2 ms median gap between value changes) while the scaled
+# registers 0x01 and 0x04 sit still, so it is the only usable real-time source
+# over DUML.
+CMD_ID_RAW_STICKS = 0xF5
+# Per-channel (min, center, max) ADC calibration, used to normalise 0xF5.
+CMD_ID_STICK_CALIBRATION = 0x38
 
 # Expected response lengths for stick data (varies by RC model)
 STICK_RESPONSE_LENGTH = 38      # RC-N1 serial format
@@ -199,6 +206,120 @@ def build_read_sticks() -> bytes:
     """Build packet to request current stick/button values from RC."""
     return build_packet(SOURCE_APP, TARGET_RC, CMD_TYPE_REQUEST,
                         CMD_SET_RC, CMD_ID_READ_STICKS, b'')
+
+
+def build_read_raw_sticks() -> bytes:
+    """Request the raw ADC channel counts (cmd_set 0x06, cmd_id 0xF5)."""
+    return build_packet(SOURCE_APP, TARGET_RC, CMD_TYPE_REQUEST,
+                        CMD_SET_RC, CMD_ID_RAW_STICKS, b'')
+
+
+def build_read_calibration() -> bytes:
+    """Request per-channel stick calibration (cmd_set 0x06, cmd_id 0x38)."""
+    return build_packet(SOURCE_APP, TARGET_RC, CMD_TYPE_REQUEST,
+                        CMD_SET_RC, CMD_ID_STICK_CALIBRATION, b'')
+
+
+def _response_payload(packet: bytes, cmd_id: int) -> bytes | None:
+    """Return the payload of a cmd_set 0x06 response, or None if it isn't one."""
+    if len(packet) < 13:
+        return None
+    if packet[9] != CMD_SET_RC or packet[10] != cmd_id:
+        return None
+    if not packet[8] & 0x80:          # not a response
+        return None
+    return packet[11:-2]
+
+
+def parse_raw_sticks(packet: bytes) -> list[int] | None:
+    """
+    Parse a 0xF5 response into raw ADC counts.
+
+    Payload is a status byte followed by little-endian uint16 per channel.
+    """
+    payload = _response_payload(packet, CMD_ID_RAW_STICKS)
+    if payload is None or len(payload) < 1 + 2:
+        return None
+    count = (len(payload) - 1) // 2
+    return list(struct.unpack_from('<' + 'H' * count, payload, 1))
+
+
+def parse_calibration(packet: bytes) -> list[tuple[int, int, int] | None] | None:
+    """
+    Parse a 0x38 response into per-channel (min, center, max) ADC counts.
+
+    Measured on an RM330:
+        (491, 2039, 3698) (398, 2004, 3615) (479, 2057, 3670)
+        (446, 1984, 3636) (509, 2247, 3612) (477, 2187, 3621)
+
+    The list index is the channel number, so an implausible triple becomes None
+    (that channel uses the default scaling) instead of being dropped, which
+    would hand every later channel its neighbour's calibration.
+    """
+    payload = _response_payload(packet, CMD_ID_STICK_CALIBRATION)
+    if payload is None or len(payload) < 1 + 6:
+        return None
+    count = (len(payload) - 1) // 2
+    values = struct.unpack_from('<' + 'H' * count, payload, 1)
+    triples = [tuple(values[i:i + 3]) for i in range(0, count - 2, 3)]
+    # Reject nonsense so a bad read can't wreck the scaling
+    checked = [t if t[0] < t[1] < t[2] else None for t in triples]
+    return checked if any(checked) else None
+
+
+# Channel order used by both 0xF5 and 0x38. Confirmed on an RM330 by moving one
+# control at a time and recording which channels travelled:
+#   left stick  -> ch2, ch3      right stick -> ch0, ch1
+#   left dial   -> ch4           right dial  -> ch5
+# The horizontal/vertical split inside each pair follows the 38-byte layout.
+RAW_CHANNEL_ORDER = ('right_h', 'right_v', 'left_v', 'left_h', 'camera', 'scroll')
+
+# The left gimbal is wired with the opposite polarity to the right one.
+# Measured on an RM330 by holding each direction and reading the raw counts
+# against the resting centre:
+#   left  stick up -> ch2 -1553      left  stick right -> ch3 -759
+#   right stick up -> ch1  +665      right stick right -> ch0 +975
+# So the left channels are negated to match the right stick's convention.
+RAW_INVERTED_CHANNELS = frozenset({'left_h', 'left_v'})
+
+# Buttons are not exposed anywhere on cmd_set 0x06. Diffing all 24 responding
+# registers with a button held versus idle showed movement only in 0x32 byte 4
+# and 0x56 byte 1, both of which advance monotonically on their own — counters,
+# not button state. Controllers read over DUML therefore report axes only.
+
+
+def raw_channels_to_sticks(
+    counts: list[int],
+    calibration: list[tuple[int, int, int] | None] | None = None,
+) -> dict:
+    """
+    Convert raw ADC counts into the app's 364..1684 stick range.
+
+    Each channel is normalised against its own calibration triple so the two
+    halves of travel scale independently — the centre is rarely the midpoint.
+    """
+    result = {}
+    for index, name in enumerate(RAW_CHANNEL_ORDER):
+        if index >= len(counts):
+            break
+        value = counts[index]
+        if calibration and index < len(calibration) and calibration[index]:
+            low, center, high = calibration[index]
+            if value >= center:
+                span = max(1, high - center)
+                normalized = min(1.0, (value - center) / span)
+            else:
+                span = max(1, center - low)
+                normalized = max(-1.0, (value - center) / span)
+        else:
+            # No calibration: assume a 12-bit ADC centred at mid-scale
+            normalized = max(-1.0, min(1.0, (value - 2048) / 1638.0))
+
+        if name in RAW_INVERTED_CHANNELS:
+            normalized = -normalized
+
+        result[name] = int(round(RAW_CENTER + normalized * (RAW_MAX - RAW_MIN) / 2))
+    return result
 
 
 def read_packet(serial_port) -> bytes | None:

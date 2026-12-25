@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Hardened runtime exceptions, as in entitlements.plist -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+    <true/>
+
+    <!--
+      Lets the app publish a virtual HID gamepad. This is a managed entitlement:
+      Apple must grant it to the team, and a provisioning profile carrying it
+      must be embedded in the bundle, or signing and notarisation will fail.
+      build.sh only uses this file when packaging/embedded.provisionprofile
+      exists. See docs/MACOS_GAMEPAD.md.
+    -->
+    <key>com.apple.developer.hid.virtual.device</key>
+    <true/>
+</dict>
+</plist>

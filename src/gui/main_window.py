@@ -2,6 +2,10 @@
 Main application window for DJI RC Emulator.
 Shows connection status, stick visualizers, axis values, and settings access.
 """
+import logging
+import sys
+import threading
+
 from PySide6.QtCore import Qt, QTimer, Signal, Slot, QRectF
 from PySide6.QtGui import QFont, QColor, QIcon, QPainter, QPen, QBrush
 from PySide6.QtWidgets import (
@@ -11,9 +15,22 @@ from PySide6.QtWidgets import (
 )
 
 from src.version import __version__, __app_name__, __author__, __website__, __kofi__, __description__
+from src.gui import UI_FONT_FAMILY, MONO_FONT_FAMILY
 from src.gui.stick_widget import StickWidget
 from src.rc_connection import list_all_ports, scan_all_devices
 from src.usb_transport import is_usb_available
+
+
+logger = logging.getLogger(__name__)
+
+# Repaint rate for the stick visualiser. The RC streams far faster than any
+# display refreshes, so samples are coalesced down to this rate.
+GUI_REFRESH_HZ = 60
+
+
+def _mono(stylesheet: str) -> str:
+    """Substitute the platform monospace family into a stylesheet template."""
+    return stylesheet.replace("__MONO_FONT__", MONO_FONT_FAMILY)
 
 
 class StatusIndicator(QWidget):
@@ -87,7 +104,7 @@ class LEDIndicator(QWidget):
         painter.setBrush(QBrush(color))
         painter.drawEllipse(2, 4, 10, 10)
         painter.setPen(QColor(160, 160, 170) if not self._active else QColor(240, 240, 250))
-        painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+        painter.setFont(QFont(UI_FONT_FAMILY, 7, QFont.Weight.Bold))
         painter.drawText(QRectF(14, 0, 36, 20), Qt.AlignmentFlag.AlignVCenter, self._label)
         painter.end()
 
@@ -99,6 +116,7 @@ class MainWindow(QMainWindow):
     stick_data_received = Signal(dict)
     connection_changed = Signal(bool, str)
     error_received = Signal(str)
+    devices_scanned = Signal(list, bool)
     raw_packet_received = Signal(bytes)
 
     def __init__(self):
@@ -106,6 +124,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{__app_name__} v{__version__} — FPV Sim Controller")
         self.setMinimumSize(750, 560)
         self._is_connected = False
+        self._scan_running = False
+        self._scan_again = False
 
         # Set window icon (PNG first — more reliable with Qt on Windows)
         import os, sys
@@ -130,10 +150,17 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._connect_signals()
 
+        # Newest RC sample awaiting a repaint (see _queue_stick_data)
+        self._pending_stick_data = None
+        self._render_timer = QTimer(self)
+        self._render_timer.timeout.connect(self._render_pending_stick_data)
+        self._render_timer.start(max(1, round(1000 / GUI_REFRESH_HZ)))
+
         # Refresh timer for port list
-        self._port_timer = QTimer()
-        self._port_timer.timeout.connect(self._refresh_ports)
+        self._port_timer = QTimer(self)
+        self._port_timer.timeout.connect(self._auto_refresh_ports)
         self._port_timer.start(3000)
+        self._refresh_ports()
 
         # Callbacks set by main.py
         self.on_connect_clicked = None
@@ -142,13 +169,12 @@ class MainWindow(QMainWindow):
         self.on_port_selected = None
 
     def _setup_style(self):
-        self.setStyleSheet("""
+        self.setStyleSheet(_mono("""
             QMainWindow {
                 background-color: #1a1a20;
             }
             QWidget {
                 color: #d0d0d8;
-                font-family: 'Segoe UI', sans-serif;
             }
             QGroupBox {
                 background-color: #22222a;
@@ -206,8 +232,25 @@ class MainWindow(QMainWindow):
                 font-size: 11px;
             }
             QComboBox::drop-down {
+                subcontrol-origin: padding;
+                subcontrol-position: center right;
                 border: none;
-                width: 24px;
+                width: 22px;
+            }
+            QComboBox::down-arrow {
+                image: none;
+                width: 0;
+                height: 0;
+                border-left: 5px solid transparent;
+                border-right: 5px solid transparent;
+                border-top: 6px solid #9090a4;
+                margin-right: 8px;
+            }
+            QComboBox:hover {
+                border: 1px solid #4a4a5a;
+            }
+            QComboBox:on {
+                border: 1px solid #2d5aa0;
             }
             QComboBox QAbstractItemView {
                 background-color: #2a2a35;
@@ -215,7 +258,7 @@ class MainWindow(QMainWindow):
                 selection-background-color: #2d5aa0;
             }
             QLabel#valueLabel {
-                font-family: 'Consolas', monospace;
+                font-family: __MONO_FONT__;
                 font-size: 12px;
                 color: #b0b0c0;
                 background-color: #22222a;
@@ -233,7 +276,7 @@ class MainWindow(QMainWindow):
                 color: #e0e0e8;
             }
             QLabel#statsLabel {
-                font-family: 'Consolas', monospace;
+                font-family: __MONO_FONT__;
                 font-size: 10px;
                 color: #808090;
             }
@@ -243,7 +286,7 @@ class MainWindow(QMainWindow):
                 color: #808090;
                 font-size: 10px;
             }
-        """)
+        """))
 
     def _build_ui(self):
         central = QWidget()
@@ -294,7 +337,7 @@ class MainWindow(QMainWindow):
         self._scan_btn = QPushButton("Scan")
         self._scan_btn.setObjectName("settingsBtn")
         self._scan_btn.setMinimumWidth(50)
-        self._scan_btn.clicked.connect(self._refresh_ports)
+        self._scan_btn.clicked.connect(lambda: self._refresh_ports(probe_claim=True))
         conn_layout.addWidget(self._scan_btn)
 
         self._connect_btn = QPushButton("Connect")
@@ -317,14 +360,13 @@ class MainWindow(QMainWindow):
         )
         zadig_layout = QHBoxLayout(self._zadig_banner)
         zadig_layout.setContentsMargins(10, 6, 10, 6)
-        zadig_text = QLabel(
-            "DJI RC detected via USB but needs WinUSB driver.  "
-            "Click 'Setup Driver' for instructions."
-        )
+        self._banner_reason = None
+        zadig_text = QLabel("")
+        self._banner_label = zadig_text
         zadig_text.setStyleSheet("color: #ffcc00; font-size: 11px;")
         zadig_text.setWordWrap(True)
         zadig_layout.addWidget(zadig_text, stretch=1)
-        self._zadig_btn = QPushButton("Setup Driver")
+        self._zadig_btn = QPushButton("How to fix")
         self._zadig_btn.setStyleSheet(
             "background-color: #886600; color: white; font-weight: bold; "
             "padding: 6px 14px; border-radius: 5px;"
@@ -333,8 +375,6 @@ class MainWindow(QMainWindow):
         zadig_layout.addWidget(self._zadig_btn)
         self._zadig_banner.setVisible(False)
         main_layout.addWidget(self._zadig_banner)
-
-        self._refresh_ports()
 
         # -- Sticks Display --
         sticks_group = QGroupBox("Stick Positions")
@@ -421,14 +461,20 @@ class MainWindow(QMainWindow):
         btn_led_layout = QHBoxLayout()
         btn_led_layout.setSpacing(2)
         self._led_indicators = {}
+        # Controls that actually reach the app. C1, C2 and Fn are consumed by
+        # the controller's own firmware and never reach any transport, so they
+        # are not shown — they remain mappable for controllers that do send them.
         btn_defs = [
-            ('c1', 'C1', QColor(0, 200, 80)),
-            ('c2', 'C2', QColor(0, 200, 80)),
             ('photo', 'PHO', QColor(60, 160, 255)),
             ('video', 'VID', QColor(255, 80, 80)),
-            ('fn', 'FN', QColor(200, 160, 0)),
+            ('stick_press', 'STK', QColor(0, 200, 80)),
+            ('side_round', 'RND', QColor(0, 200, 80)),
+            ('side_arrow', 'ARW', QColor(0, 200, 80)),
+            ('hat_any', 'HAT', QColor(200, 160, 0)),
             ('camera_up', 'CM+', QColor(100, 200, 255)),
             ('camera_down', 'CM-', QColor(100, 200, 255)),
+            ('scroll_up', 'SC+', QColor(255, 170, 60)),
+            ('scroll_down', 'SC-', QColor(255, 170, 60)),
         ]
         for key, label, color in btn_defs:
             led = LEDIndicator(label, color)
@@ -457,6 +503,9 @@ class MainWindow(QMainWindow):
         status_bar = QStatusBar()
         self.setStatusBar(status_bar)
         self._statusbar_label = QLabel("Ready — Connect your DJI RC via USB-C")
+        # Long texts are cut off instead of making the window wider
+        self._statusbar_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                            QSizePolicy.Policy.Preferred)
         status_bar.addWidget(self._statusbar_label, stretch=1)
 
         # Stats labels in status bar
@@ -473,9 +522,10 @@ class MainWindow(QMainWindow):
         status_bar.addPermanentWidget(self._stats_elapsed)
 
     def _connect_signals(self):
-        self.stick_data_received.connect(self._update_sticks)
+        self.stick_data_received.connect(self._queue_stick_data)
         self.connection_changed.connect(self._update_connection)
         self.error_received.connect(self._show_error)
+        self.devices_scanned.connect(self._on_devices_scanned)
 
     # -- Public Methods (called from main.py) --
 
@@ -484,6 +534,7 @@ class MainWindow(QMainWindow):
 
     def set_statusbar(self, text: str):
         self._statusbar_label.setText(text)
+        self._statusbar_label.setToolTip("")
 
     def set_connecting(self, connecting: bool):
         """Show pulsing amber indicator while connecting."""
@@ -514,6 +565,26 @@ class MainWindow(QMainWindow):
     # -- Slots --
 
     @Slot(dict)
+    def _queue_stick_data(self, data: dict):
+        """
+        Store the newest RC sample without touching any widget.
+
+        The RC pushes ~300 packets/s. Repainting on every one saturates the GUI
+        thread and makes the visualiser lag behind the sticks, so rendering is
+        driven by _render_timer at GUI_REFRESH_HZ instead.
+        """
+        # A sample can still be queued when the connection has already ended
+        if self._is_connected:
+            self._pending_stick_data = data
+
+    def _render_pending_stick_data(self):
+        """Render the newest sample, if one arrived since the last repaint."""
+        data = self._pending_stick_data
+        if data is None:
+            return
+        self._pending_stick_data = None
+        self._update_sticks(data)
+
     def _update_sticks(self, data: dict):
         """Update stick visualizers and value labels from processed data."""
         lx = data.get('gamepad_left_x', 0) / 32767.0
@@ -538,9 +609,14 @@ class MainWindow(QMainWindow):
         self._cam_bar.setValue(int(cam * 100))
         self._scroll_bar.setValue(int(scr * 100))
 
-        # Button LED indicators
+        # Button LED indicators. 'hat_any' is a roll-up of the four directions.
+        hat_any = any(data.get(k, False) for k in
+                      ('hat_up', 'hat_down', 'hat_left', 'hat_right'))
         for key, led in self._led_indicators.items():
-            led.set_active(bool(data.get(key, False)))
+            if key == 'hat_any':
+                led.set_active(hat_any)
+            else:
+                led.set_active(bool(data.get(key, False)))
 
         # Trigger values
         lt = data.get('left_trigger', 0)
@@ -552,50 +628,119 @@ class MainWindow(QMainWindow):
         self._is_connected = connected
         self._status_indicator.set_connected(connected)
         if connected:
-            self._zadig_banner.setVisible(False)
-            self._status_label.setText(f"Connected ({port})")
+            if self._banner_reason != 'adb_auth':
+                self._zadig_banner.setVisible(False)
+            self._status_label.setText("Connected")   # the status bar names the device
             self._status_label.setStyleSheet("color: #44cc44;")
             self._connect_btn.setEnabled(False)
             self._disconnect_btn.setEnabled(True)
             self._port_combo.setEnabled(False)
-            self._statusbar_label.setText(f"Connected to {port} — Move sticks to verify")
+            self.set_statusbar(f"Connected to {port} — Move sticks to verify")
         else:
             self._status_label.setText("Disconnected")
             self._status_label.setStyleSheet("color: #cc4444;")
             self._connect_btn.setEnabled(True)
             self._disconnect_btn.setEnabled(False)
             self._port_combo.setEnabled(True)
-            self._statusbar_label.setText("Disconnected — Connect your DJI RC via USB-C")
+            self.set_statusbar("Disconnected — Connect your DJI RC via USB-C")
             self._stats_pps.setText("")
             self._stats_model.setText("")
             self._stats_elapsed.setText("")
-            # Reset stick positions
-            self._left_stick.set_position(0, 0)
-            self._right_stick.set_position(0, 0)
+            # Centre the display and drop a sample that was not drawn yet
+            self._pending_stick_data = None
+            self._update_sticks({})
 
     @Slot(str)
     def _show_error(self, message: str):
-        self._statusbar_label.setText(f"Error: {message}")
+        # Some messages are whole instructions. The bar has room for one line.
+        self._statusbar_label.setText(f"Error: {message.strip().splitlines()[0]}"
+                                      if message.strip() else "Error")
+        self._statusbar_label.setToolTip(message)
 
     # -- Internal --
 
-    def _refresh_ports(self):
-        """Refresh device dropdown with serial ports and USB devices."""
+    def _auto_refresh_ports(self):
+        """
+        Periodic device-list refresh.
+
+        Skipped while connected (the device list is frozen anyway and a scan
+        would fight the active transport) and while the dropdown is open, so
+        the list does not change out from under the user mid-selection.
+        """
+        if self._is_connected or self._port_combo.view().isVisible():
+            return
+        self._refresh_ports(probe_claim=False)
+
+    def _refresh_ports(self, probe_claim: bool = True):
+        """
+        Look for devices in the background and then update the dropdown.
+
+        Not on the GUI thread: adb alone can take seconds to answer. A probing
+        scan asked for while another scan runs is done right after it.
+        """
+        if self._scan_running:
+            self._scan_again = self._scan_again or probe_claim
+            return
+        self._scan_running = True
+
+        def scan():
+            try:
+                devices = scan_all_devices(probe_claim=probe_claim)
+            except Exception:
+                logger.exception("Device scan failed")
+                devices = []
+            try:
+                self.devices_scanned.emit(devices, probe_claim)
+            except RuntimeError:
+                pass    # the window was closed meanwhile
+
+        threading.Thread(target=scan, daemon=True, name="DeviceScan").start()
+
+    @Slot(list, bool)
+    def _on_devices_scanned(self, devices: list, probed: bool):
+        self._scan_running = False
+        if self._scan_again:
+            self._scan_again = False
+            self._refresh_ports(probe_claim=True)
+        self._show_when_closed(devices, probed)
+
+    def _show_when_closed(self, devices: list, probed: bool):
+        """Never change the list under the cursor: wait for the popup to close."""
+        if self._port_combo.view().isVisible():
+            QTimer.singleShot(200, self, lambda: self._show_when_closed(devices, probed))
+        elif probed or not self._is_connected:
+            self._show_devices(devices)
+
+    def _show_devices(self, devices: list):
+        """Fill the dropdown and choose the warning banner."""
         current = self._port_combo.currentData()
         self._port_combo.blockSignals(True)
         self._port_combo.clear()
         self._port_combo.addItem("Auto-detect", None)
 
         has_zadig_device = False
+        needs_adb_auth = False
 
-        for dev in scan_all_devices():
-            if dev['type'] == 'serial':
+        for dev in devices:
+            if dev['type'] == 'adb':
+                sn = dev.get('serial_short', '')
+                sn_part = f" S/N:{sn}" if sn else ""
+                if dev.get('needs_auth'):
+                    needs_adb_auth = True
+                    display = f"\u26A0 {dev['description']}{sn_part}"
+                    data = {"type": "adb_unauthorized", "serial": dev['serial']}
+                else:
+                    display = f"\u2713 {dev['description']}{sn_part}"
+                    data = {"type": "adb", "serial": dev['serial']}
+                self._port_combo.addItem(display, data)
+            elif dev['type'] == 'serial':
                 display = f"{dev['device']} \u2014 {dev['description']}"
                 data = {"type": "serial", "port": dev['device']}
                 self._port_combo.addItem(display, data)
             elif dev['type'] == 'usb':
                 if dev.get('needs_zadig'):
-                    display = f"\u26A0 {dev['description']} (USB \u2014 needs driver setup)"
+                    label = "needs WinUSB driver" if sys.platform == 'win32' else "can't claim interface"
+                    display = f"\u26A0 {dev['description']} (USB \u2014 {label})"
                     data = {"type": "usb_zadig", "pid": dev['pid']}
                     has_zadig_device = True
                 else:
@@ -605,8 +750,26 @@ class MainWindow(QMainWindow):
                     data = {"type": "usb", "pid": dev['pid']}
                 self._port_combo.addItem(display, data)
 
-        # Show/hide Zadig banner — hide when already connected
-        self._zadig_banner.setVisible(has_zadig_device and not self._is_connected)
+        # Warning banner. Authorising ADB matters even while connected, because
+        # without it some controllers are stuck on the 1 Hz DUML register.
+        if needs_adb_auth:
+            self._banner_reason = 'adb_auth'
+            self._banner_label.setText(
+                "Controller found over USB but USB debugging is not authorised — "
+                "sticks may update only about once a second until you allow it."
+            )
+            self._zadig_banner.setVisible(True)
+        elif has_zadig_device and not self._is_connected:
+            self._banner_reason = 'driver'
+            self._banner_label.setText(
+                "DJI RC detected via USB but needs WinUSB driver."
+                if sys.platform == 'win32' else
+                "DJI RC detected via USB but the DUML interface can't be claimed."
+            )
+            self._zadig_banner.setVisible(True)
+        else:
+            self._banner_reason = None
+            self._zadig_banner.setVisible(False)
 
         # Restore selection
         if current:
@@ -618,33 +781,74 @@ class MainWindow(QMainWindow):
         self._port_combo.blockSignals(False)
 
     def _show_zadig_instructions(self):
-        """Show Zadig driver installation instructions."""
+        """Show instructions for whatever the banner is currently reporting."""
+        if self._banner_reason == 'adb_auth':
+            from src.adb_transport import UNAUTHORIZED_HELP
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Icon.Warning)
+            msg.setWindowTitle("Authorise USB debugging")
+            msg.setText("The controller has not authorised this computer.")
+            msg.setInformativeText(UNAUTHORIZED_HELP)
+            msg.setStandardButtons(QMessageBox.StandardButton.Ok)
+            msg.exec()
+            return
+
         msg = QMessageBox(self)
-        msg.setWindowTitle("WinUSB Driver Setup — Zadig")
         msg.setIcon(QMessageBox.Icon.Information)
-        msg.setText(
-            "Your DJI RC is detected but needs the WinUSB driver to communicate.\n"
-            "This is a one-time setup step."
-        )
-        msg.setInformativeText(
-            "Steps:\n\n"
-            "1. Download Zadig from: https://zadig.akeo.ie/\n\n"
-            "2. Run Zadig as Administrator\n\n"
-            "3. Menu: Options \u2192 List All Devices\n\n"
-            "4. In the dropdown, select:\n"
-            "   'BULK Interface (Interface 1)' or '1023_MI01'\n"
-            "   (Make sure it says Interface 1, NOT Interface 0 or 2)\n\n"
-            "5. Set the target driver (right side) to 'WinUSB'\n\n"
-            "6. Click 'Replace Driver' and wait for it to finish\n\n"
-            "7. Unplug and replug the RC\n\n"
-            "8. Click 'Scan' in this app to re-detect the device"
-        )
+        if sys.platform == 'win32':
+            msg.setWindowTitle("WinUSB Driver Setup \u2014 Zadig")
+            msg.setText(
+                "Your DJI RC is detected but needs the WinUSB driver to communicate.\n"
+                "This is a one-time setup step."
+            )
+            msg.setInformativeText(
+                "Steps:\n\n"
+                "1. Download Zadig from: https://zadig.akeo.ie/\n\n"
+                "2. Run Zadig as Administrator\n\n"
+                "3. Menu: Options \u2192 List All Devices\n\n"
+                "4. In the dropdown, select:\n"
+                "   'BULK Interface (Interface 1)' or '1023_MI01'\n"
+                "   (Make sure it says Interface 1, NOT Interface 0 or 2)\n\n"
+                "5. Set the target driver (right side) to 'WinUSB'\n\n"
+                "6. Click 'Replace Driver' and wait for it to finish\n\n"
+                "7. Unplug and replug the RC\n\n"
+                "8. Click 'Scan' in this app to re-detect the device"
+            )
+        elif sys.platform == 'darwin':
+            msg.setWindowTitle("USB Interface Busy")
+            msg.setText(
+                "Your DJI RC is detected but the DUML interface can't be claimed.\n"
+                "macOS needs no driver install \u2014 something else is holding it."
+            )
+            msg.setInformativeText(
+                "Try, in order:\n\n"
+                "1. Quit DJI Assistant 2, DJI Virtual Flight and Android File Transfer\n\n"
+                "2. Stop any ADB server:  adb kill-server\n\n"
+                "3. Unplug and replug the USB-C cable (bottom port on the RC)\n\n"
+                "4. On the RC screen, accept the USB connection prompt if one appears\n\n"
+                "5. Click 'Scan' in this app to re-detect the device\n\n"
+                "6. If it still fails, launch the app from Terminal with sudo to "
+                "confirm it is a permissions problem"
+            )
+        else:
+            msg.setWindowTitle("USB Permissions")
+            msg.setText(
+                "Your DJI RC is detected but the DUML interface can't be claimed."
+            )
+            msg.setInformativeText(
+                "Add a udev rule so your user can access the device:\n\n"
+                '  SUBSYSTEM=="usb", ATTR{idVendor}=="2ca3", MODE="0666"\n\n'
+                "Save it as /etc/udev/rules.d/99-dji.rules, then run:\n"
+                "  sudo udevadm control --reload-rules && sudo udevadm trigger\n\n"
+                "Replug the RC and click 'Scan'."
+            )
         msg.setStandardButtons(QMessageBox.StandardButton.Ok)
         msg.exec()
 
     def _on_connect(self):
         device_info = self._port_combo.currentData()  # None or dict
-        if isinstance(device_info, dict) and device_info.get('type') == 'usb_zadig':
+        if isinstance(device_info, dict) and device_info.get('type') in (
+                'usb_zadig', 'adb_unauthorized'):
             self._show_zadig_instructions()
             return
         if self.on_connect_clicked:
@@ -673,7 +877,8 @@ class MainWindow(QMainWindow):
             f"Website: {__website__}\n"
             f"Support: {__kofi__}\n\n"
             "Protocol based on DJI_RC-N1_SIMULATOR_FLY_DCL by Ivan Yakymenko.\n"
-            "Virtual gamepad via ViGEm and vgamepad."
+            + ("Virtual gamepad via ViGEm and vgamepad." if sys.platform == 'win32'
+               else "Virtual gamepad via IOHIDUserDevice (IOKit).")
         )
         msg.setStandardButtons(QMessageBox.StandardButton.Ok)
         msg.exec()

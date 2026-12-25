@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
 )
 
+from src.config_manager import deep_merge
 from src.gui.stick_widget import ExpoPreviewWidget
 from src.input_processor import STICK_AXES, TRIGGER_SOURCE_AXES, AXIS_RIGHT_H, AXIS_RIGHT_V, AXIS_LEFT_H, AXIS_LEFT_V
 from src.gamepad import XBOX_BUTTONS, RC_BUTTON_SOURCES
@@ -407,7 +408,13 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         layout.addStretch()
-        return widget
+
+        # 16 rows do not fit every screen; without scrolling they get squashed
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(widget)
+        return scroll
 
     def _build_triggers_tab(self) -> QWidget:
         widget = QWidget()
@@ -510,6 +517,10 @@ class SettingsDialog(QDialog):
         reconnect_form.addRow("Reconnect interval:", reconnect_spin)
         self._widgets['reconnect_interval'] = reconnect_spin
 
+        auto_connect_cb = QCheckBox("Connect to the RC automatically on launch")
+        reconnect_form.addRow("", auto_connect_cb)
+        self._widgets['auto_connect'] = auto_connect_cb
+
         layout.addWidget(reconnect_group)
         layout.addStretch()
         return widget
@@ -592,10 +603,10 @@ class SettingsDialog(QDialog):
         smooth_cfg = self._config.get('smoothing', {})
         for axis in STICK_AXES:
             ax = axes_cfg.get(axis, {})
-            self._widgets[f"{axis}_expo"].setValue(int(ax.get('expo', 0.0) * 100))
-            self._widgets[f"{axis}_rate"].setValue(int(ax.get('rate', 1.0) * 100))
-            self._widgets[f"{axis}_deadzone"].setValue(int(ax.get('deadzone', 0.02) * 100))
-            self._widgets[f"{axis}_smooth"].setValue(int(smooth_cfg.get(axis, 0.0) * 100))
+            self._widgets[f"{axis}_expo"].setValue(round(ax.get('expo', 0.0) * 100))
+            self._widgets[f"{axis}_rate"].setValue(round(ax.get('rate', 1.0) * 100))
+            self._widgets[f"{axis}_deadzone"].setValue(round(ax.get('deadzone', 0.02) * 100))
+            self._widgets[f"{axis}_smooth"].setValue(round(smooth_cfg.get(axis, 0.0) * 100))
             self._widgets[f"{axis}_inverted"].setChecked(ax.get('inverted', False))
             preview = self._widgets[f"{axis}_preview"]
             preview.set_curve(ax.get('expo', 0.0), ax.get('rate', 1.0))
@@ -647,6 +658,10 @@ class SettingsDialog(QDialog):
         if reconnect:
             reconnect.setValue(self._config.get('reconnect_interval_s', 2.0))
 
+        auto_connect = self._widgets.get('auto_connect')
+        if auto_connect:
+            auto_connect.setChecked(bool(self._config.get('auto_connect', True)))
+
         # Custom PIDs display
         pids = self._config.get('custom_usb_pids', [])
         if pids:
@@ -686,9 +701,9 @@ class SettingsDialog(QDialog):
         for rc_source in RC_BUTTON_SOURCES:
             combo = self._widgets.get(f"btn_{rc_source}")
             if combo:
-                val = combo.currentData()
-                if val:
-                    btn_map[rc_source] = val
+                # "" is stored for (none): leaving the key out would bring the
+                # default mapping back when the config is merged.
+                btn_map[rc_source] = combo.currentData() or ""
 
         # Trigger mapping
         lt_val = self._widgets['trigger_lt'].currentData() or None
@@ -709,6 +724,7 @@ class SettingsDialog(QDialog):
             },
             'rc_model_override': rc_model,
             'reconnect_interval_s': self._widgets['reconnect_interval'].value(),
+            'auto_connect': self._widgets['auto_connect'].isChecked(),
             'poll_interval_ms': self._widgets['poll_interval'].value(),
             'camera_button_threshold': self._widgets['camera_threshold'].value(),
             'profiles': self._profiles,
@@ -807,7 +823,8 @@ class SettingsDialog(QDialog):
             return
         # Temporarily replace config with profile snapshot and reload widgets
         old_config = self._config
-        self._config = copy.deepcopy(snapshot)
+        # Profiles from older versions lack newer settings: keep the current ones
+        self._config = deep_merge(copy.deepcopy(old_config), snapshot)
         self._load_values()
         self._config = old_config
         self._active_profile = name

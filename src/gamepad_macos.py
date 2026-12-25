@@ -1,0 +1,378 @@
+"""
+macOS virtual gamepad backend.
+
+macOS has no ViGEm equivalent. The closest built-in mechanism is
+IOHIDUserDevice (IOKit), which lets a userspace process publish a HID device
+that the rest of the system — including SDL, Unity and Apple's GameController
+framework — sees as a real gamepad.
+
+Since macOS 11 the kernel only hands out an IOHIDUserDevice to a process whose
+code signature carries the `com.apple.developer.hid.virtual.device` entitlement.
+Creation simply returns NULL otherwise, which is why `MacVirtualGamepad.open()`
+reports a clear, actionable error instead of silently doing nothing. See
+docs/MACOS_GAMEPAD.md for how to sign the app with that entitlement.
+"""
+import ctypes
+import ctypes.util
+import logging
+import os
+import select
+import struct
+import subprocess
+import sys
+
+logger = logging.getLogger(__name__)
+
+# HID report descriptor: 4 x 16-bit stick axes, 2 x 8-bit triggers, 16 buttons.
+# Layout matches what SDL/Unity map onto an Xbox-style pad:
+#   X, Y   -> left stick        Rx, Ry -> right stick
+#   Z      -> left trigger      Rz     -> right trigger
+REPORT_DESCRIPTOR = bytes([
+    0x05, 0x01,        # Usage Page (Generic Desktop)
+    0x09, 0x05,        # Usage (Game Pad)
+    0xA1, 0x01,        # Collection (Application)
+    0x85, 0x01,        #   Report ID (1)
+    0x09, 0x01,        #   Usage (Pointer)
+    0xA1, 0x00,        #   Collection (Physical)
+    0x09, 0x30,        #     Usage (X)
+    0x09, 0x31,        #     Usage (Y)
+    0x09, 0x33,        #     Usage (Rx)
+    0x09, 0x34,        #     Usage (Ry)
+    0x16, 0x00, 0x80,  #     Logical Minimum (-32768)
+    0x26, 0xFF, 0x7F,  #     Logical Maximum (32767)
+    0x75, 0x10,        #     Report Size (16)
+    0x95, 0x04,        #     Report Count (4)
+    0x81, 0x02,        #     Input (Data, Var, Abs)
+    0xC0,              #   End Collection
+    0x09, 0x32,        #   Usage (Z)   — left trigger
+    0x09, 0x35,        #   Usage (Rz)  — right trigger
+    0x15, 0x00,        #   Logical Minimum (0)
+    0x26, 0xFF, 0x00,  #   Logical Maximum (255)
+    0x75, 0x08,        #   Report Size (8)
+    0x95, 0x02,        #   Report Count (2)
+    0x81, 0x02,        #   Input (Data, Var, Abs)
+    0x05, 0x09,        #   Usage Page (Button)
+    0x19, 0x01,        #   Usage Minimum (Button 1)
+    0x29, 0x10,        #   Usage Maximum (Button 16)
+    0x15, 0x00,        #   Logical Minimum (0)
+    0x25, 0x01,        #   Logical Maximum (1)
+    0x75, 0x01,        #   Report Size (1)
+    0x95, 0x10,        #   Report Count (16)
+    0x81, 0x02,        #   Input (Data, Var, Abs)
+    0xC0,              # End Collection
+])
+
+# Report: id + 4 signed axes + 2 unsigned triggers + button bitmask
+_REPORT_FORMAT = "<BhhhhBBH"
+REPORT_SIZE = struct.calcsize(_REPORT_FORMAT)
+
+# Bit position in the report for each Xbox button name. The names match the
+# ones the config/GUI already use, so button mapping carries over unchanged.
+BUTTON_BITS = {
+    'A': 0, 'B': 1, 'X': 2, 'Y': 3,
+    'LB': 4, 'RB': 5, 'Back': 6, 'Start': 7,
+    'LS': 8, 'RS': 9,
+    'DPad Up': 10, 'DPad Down': 11, 'DPad Left': 12, 'DPad Right': 13,
+}
+
+MACOS_AVAILABLE = sys.platform == 'darwin'
+
+_kCFStringEncodingUTF8 = 0x08000100
+_kCFNumberSInt32Type = 3
+
+
+class _CoreFoundation:
+    """Thin ctypes wrapper over the CoreFoundation + IOKit calls we need."""
+
+    def __init__(self):
+        self.cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+        self.io = ctypes.CDLL(ctypes.util.find_library("IOKit"))
+
+        void_p = ctypes.c_void_p
+        self.cf.CFStringCreateWithCString.restype = void_p
+        self.cf.CFStringCreateWithCString.argtypes = [void_p, ctypes.c_char_p, ctypes.c_uint32]
+        self.cf.CFNumberCreate.restype = void_p
+        self.cf.CFNumberCreate.argtypes = [void_p, ctypes.c_int, void_p]
+        self.cf.CFDataCreate.restype = void_p
+        self.cf.CFDataCreate.argtypes = [void_p, ctypes.c_char_p, ctypes.c_long]
+        self.cf.CFDictionaryCreateMutable.restype = void_p
+        self.cf.CFDictionaryCreateMutable.argtypes = [void_p, ctypes.c_long, void_p, void_p]
+        self.cf.CFDictionarySetValue.argtypes = [void_p, void_p, void_p]
+        self.cf.CFRelease.argtypes = [void_p]
+
+        self.io.IOHIDUserDeviceCreate.restype = void_p
+        self.io.IOHIDUserDeviceCreate.argtypes = [void_p, void_p, ctypes.c_uint32]
+        self.io.IOHIDUserDeviceHandleReport.restype = ctypes.c_int
+        self.io.IOHIDUserDeviceHandleReport.argtypes = [void_p, ctypes.c_char_p, ctypes.c_long]
+
+        self._key_cb = ctypes.c_void_p.in_dll(self.cf, "kCFTypeDictionaryKeyCallBacks")
+        self._val_cb = ctypes.c_void_p.in_dll(self.cf, "kCFTypeDictionaryValueCallBacks")
+
+    def string(self, value: str):
+        return self.cf.CFStringCreateWithCString(
+            None, value.encode('utf-8'), _kCFStringEncodingUTF8
+        )
+
+    def number(self, value: int):
+        boxed = ctypes.c_int32(value)
+        return self.cf.CFNumberCreate(None, _kCFNumberSInt32Type, ctypes.byref(boxed))
+
+    def data(self, value: bytes):
+        return self.cf.CFDataCreate(None, value, len(value))
+
+    def dictionary(self, entries: dict):
+        """Build a CFMutableDictionary. str values become CFString, int -> CFNumber,
+        bytes -> CFData. Returns the dictionary (caller owns it)."""
+        d = self.cf.CFDictionaryCreateMutable(
+            None, 0, ctypes.byref(self._key_cb), ctypes.byref(self._val_cb)
+        )
+        for key, value in entries.items():
+            k = self.string(key)
+            if isinstance(value, bytes):
+                v = self.data(value)
+            elif isinstance(value, bool) or isinstance(value, int):
+                v = self.number(int(value))
+            else:
+                v = self.string(str(value))
+            self.cf.CFDictionarySetValue(d, k, v)
+            self.cf.CFRelease(k)
+            self.cf.CFRelease(v)
+        return d
+
+
+class MacVirtualGamepad:
+    """Virtual HID gamepad published through IOHIDUserDevice."""
+
+    def __init__(self, product: str = "DJI RC Virtual Gamepad"):
+        self._cf: _CoreFoundation | None = None
+        self._device = None
+        self._product = product
+        self._last_report: bytes | None = None
+
+    @property
+    def is_open(self) -> bool:
+        return self._device is not None
+
+    def open(self) -> None:
+        """Publish the virtual gamepad. Raises RuntimeError with guidance on failure."""
+        if not MACOS_AVAILABLE:
+            raise RuntimeError("MacVirtualGamepad is only usable on macOS")
+
+        self._cf = _CoreFoundation()
+        properties = self._cf.dictionary({
+            "ReportDescriptor": REPORT_DESCRIPTOR,
+            "VendorID": 0x2CA3,          # DJI, so the device is recognisable
+            "ProductID": 0x0001,
+            "Product": self._product,
+            "Manufacturer": "deviver",
+            "SerialNumber": "DJIRCEMU1",
+            "VersionNumber": 0x0100,
+            "PrimaryUsagePage": 0x01,    # Generic Desktop
+            "PrimaryUsage": 0x05,        # Game Pad
+        })
+        try:
+            device = self._cf.io.IOHIDUserDeviceCreate(None, properties, 0)
+        finally:
+            self._cf.cf.CFRelease(properties)
+
+        if not device:
+            raise RuntimeError(
+                "macOS refused to create the virtual HID gamepad.\n\n"
+                "IOHIDUserDevice requires the app to be code-signed with the "
+                "com.apple.developer.hid.virtual.device entitlement (macOS 11+). "
+                "Without it the RC still connects and the stick visualiser works, "
+                "but no gamepad is exposed to games.\n\n"
+                "See docs/MACOS_GAMEPAD.md for the signing steps and alternatives."
+            )
+
+        self._device = device
+        logger.info("Virtual HID gamepad published: %s", self._product)
+        # Emit one neutral report so the device shows up with sane values
+        self.send(0, 0, 0, 0, 0, 0, 0)
+
+    def close(self):
+        """Send a neutral report and drop the device."""
+        if self._device:
+            try:
+                self.send(0, 0, 0, 0, 0, 0, 0)
+            except Exception:
+                pass
+            try:
+                self._cf.cf.CFRelease(self._device)
+            except Exception:
+                pass
+        self._device = None
+        self._last_report = None
+
+    def send(self, lx: int, ly: int, rx: int, ry: int,
+             left_trigger: int, right_trigger: int, buttons: int) -> None:
+        """
+        Push one input report.
+
+        Axes are signed 16-bit (-32768..32767), triggers 0..255,
+        buttons a 16-bit mask indexed by BUTTON_BITS.
+        """
+        if not self._device:
+            return
+
+        def clamp_axis(v: int) -> int:
+            return max(-32768, min(32767, int(v)))
+
+        def clamp_byte(v: int) -> int:
+            return max(0, min(255, int(v)))
+
+        report = struct.pack(
+            _REPORT_FORMAT, 0x01,
+            clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry),
+            clamp_byte(left_trigger), clamp_byte(right_trigger),
+            buttons & 0xFFFF,
+        )
+        # Skip identical reports — the RC polls far faster than anything reads
+        if report == self._last_report:
+            return
+        self._last_report = report
+
+        result = self._cf.io.IOHIDUserDeviceHandleReport(self._device, report, len(report))
+        if result != 0:
+            logger.debug("IOHIDUserDeviceHandleReport returned %#x", result & 0xFFFFFFFF)
+
+
+# --- Signed helper bridge -----------------------------------------------------
+#
+# The entitlement can only be granted to a signed bundle carrying a provisioning
+# profile, which a PyInstaller app cannot easily be. The Xcode project in
+# xcode/ builds "DJI RC Bridge.app", an agent that owns the virtual gamepad and
+# accepts HID reports on stdin. When that bundle is present and entitled, this
+# app drives it instead of trying to create the device itself.
+
+BRIDGE_APP_NAME = "DJI RC Bridge.app"
+BRIDGE_START_TIMEOUT = 5.0     # seconds
+BRIDGE_BINARY_SUBPATH = os.path.join("Contents", "MacOS", "DJI RC Bridge")
+
+
+def _bridge_search_roots() -> list:
+    """Directories that may hold the signed bridge bundle."""
+    roots = []
+    if getattr(sys, 'frozen', False):
+        exe_dir = os.path.dirname(sys.executable)
+        # Inside our own .app: Contents/MacOS -> Contents/Resources, and beside it
+        roots += [
+            os.path.join(exe_dir, "..", "Resources"),
+            exe_dir,
+            os.path.join(exe_dir, "..", ".."),
+        ]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    roots += [
+        os.path.join(here, "dist"),
+        os.path.join(here, "xcode", "build", "Build", "Products", "Release"),
+        here,
+        "/Applications",
+        os.path.expanduser("~/Applications"),
+    ]
+    return roots
+
+
+def find_bridge_binary() -> str | None:
+    """Locate the bridge executable, or None when it is not installed."""
+    for root in _bridge_search_roots():
+        candidate = os.path.normpath(
+            os.path.join(root, BRIDGE_APP_NAME, BRIDGE_BINARY_SUBPATH)
+        )
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+class BridgeGamepad:
+    """
+    Drives the signed bridge app, which owns the real virtual HID device.
+
+    Presents the same send()/close() surface as MacVirtualGamepad so the two are
+    interchangeable from the manager's point of view.
+    """
+
+    def __init__(self, binary: str | None = None):
+        self._binary = binary or find_bridge_binary()
+        self._proc: subprocess.Popen | None = None
+        self._last_report: bytes | None = None
+
+    @property
+    def is_open(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def open(self) -> None:
+        """Start the bridge and wait for it to report the device came up."""
+        if not self._binary:
+            raise RuntimeError(
+                f"{BRIDGE_APP_NAME} not found. Build and sign it with the Xcode "
+                "project in xcode/, then keep it beside this app or in "
+                "/Applications. See docs/MACOS_GAMEPAD.md."
+            )
+
+        self._proc = subprocess.Popen(
+            [self._binary],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, bufsize=0,
+        )
+
+        # The app is waiting on this, so do not trust the bridge to answer
+        if not select.select([self._proc.stdout], [], [], BRIDGE_START_TIMEOUT)[0]:
+            self._proc.kill()
+            self.close()
+            raise RuntimeError(f"{BRIDGE_APP_NAME} did not answer.")
+
+        status = self._proc.stdout.readline().decode('utf-8', 'replace').strip()
+        if status.startswith("READY"):
+            logger.info("Virtual gamepad published by bridge: %s", status[6:])
+            return
+
+        # Not ready: surface whatever the bridge said before giving up
+        detail = status
+        if not detail and self._proc.stderr:
+            detail = self._proc.stderr.read().decode('utf-8', 'replace').strip()
+        self.close()
+        raise RuntimeError(detail or "Bridge exited without publishing a device.")
+
+    def close(self):
+        """Stop the bridge; closing stdin is its shutdown signal."""
+        if not self._proc:
+            return
+        try:
+            if self._proc.stdin:
+                self._proc.stdin.close()
+            self._proc.wait(timeout=2.0)
+        except Exception:
+            try:
+                self._proc.kill()
+            except Exception:
+                pass
+        self._proc = None
+        self._last_report = None
+
+    def send(self, lx: int, ly: int, rx: int, ry: int,
+             left_trigger: int, right_trigger: int, buttons: int) -> None:
+        """Pack one report and hand it to the bridge."""
+        if not self.is_open:
+            return
+
+        def clamp_axis(v):
+            return max(-32768, min(32767, int(v)))
+
+        def clamp_byte(v):
+            return max(0, min(255, int(v)))
+
+        report = struct.pack(
+            _REPORT_FORMAT, 0x01,
+            clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry),
+            clamp_byte(left_trigger), clamp_byte(right_trigger),
+            buttons & 0xFFFF,
+        )
+        if report == self._last_report:
+            return
+        self._last_report = report
+
+        try:
+            self._proc.stdin.write(report)
+        except (BrokenPipeError, OSError) as e:
+            logger.error("Bridge stopped accepting reports: %s", e)
+            self.close()
