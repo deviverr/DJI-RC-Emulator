@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QWidget, QFrame, QSizePolicy, QMessageBox,
 )
 
+from src.adb_transport import adb_install_hint
 from src.version import __version__, __app_name__, __author__, __website__, __kofi__, __description__
 
 # Resolved at import time
@@ -296,7 +297,7 @@ class SetupWizard(QDialog):
             + ("ADB is installed. On the controller, enable developer mode and USB "
                "debugging, then accept the authorisation prompt."
                if adb_ok else
-               "Install it with:  brew install --cask android-platform-tools\n"
+               f"Install it with:  {adb_install_hint()}\n"
                "Then on the controller enable developer mode and USB debugging."),
             color
         ))

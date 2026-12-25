@@ -695,12 +695,12 @@ class MainWindow(QMainWindow):
                 self._port_combo.addItem(display, data)
 
         # Warning banner. Authorising ADB matters even while connected, because
-        # without it the app is stuck on the 1 Hz DUML transport.
+        # without it some controllers are stuck on the 1 Hz DUML register.
         if needs_adb_auth:
             self._banner_reason = 'adb_auth'
             self._banner_label.setText(
                 "Controller found over USB but USB debugging is not authorised — "
-                "stick data is limited to ~1 Hz until you allow it."
+                "sticks may update only about once a second until you allow it."
             )
             self._zadig_banner.setVisible(True)
         elif has_zadig_device and not self._is_connected:
@@ -731,7 +731,7 @@ class MainWindow(QMainWindow):
             msg = QMessageBox(self)
             msg.setIcon(QMessageBox.Icon.Warning)
             msg.setWindowTitle("Authorise USB debugging")
-            msg.setText("The controller has not authorised this Mac.")
+            msg.setText("The controller has not authorised this computer.")
             msg.setInformativeText(UNAUTHORIZED_HELP)
             msg.setStandardButtons(QMessageBox.StandardButton.Ok)
             msg.exec()

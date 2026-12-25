@@ -69,8 +69,18 @@ ADB_SEARCH_PATHS = [
     "/opt/homebrew/bin/adb",
     "/usr/local/bin/adb",
     os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"),
     r"C:\Program Files (x86)\Android\android-sdk\platform-tools\adb.exe",
 ]
+
+
+def adb_install_hint() -> str:
+    """The platform's one-line command for installing adb."""
+    if sys.platform == 'win32':
+        return "winget install Google.PlatformTools"
+    if sys.platform == 'darwin':
+        return "brew install --cask android-platform-tools"
+    return "sudo apt install adb"
 
 
 def find_adb() -> str | None:
@@ -106,7 +116,7 @@ def _run_adb(args: list[str], timeout: float = 10.0) -> str:
 
 def scan_adb_devices(include_unauthorized: bool = False) -> list[dict]:
     """
-    List DJI controllers reachable over ADB.
+    List devices reachable over ADB.
 
     Returns dicts with serial, model, product and state, e.g.
     {'serial': '0123456789ABCD', 'model': 'DJI_RC_Pro_Enterprise',
@@ -116,6 +126,9 @@ def scan_adb_devices(include_unauthorized: bool = False) -> list[dict]:
     with state 'unauthorized'. Those are excluded by default because they
     cannot be streamed, but the UI asks for them so it can tell the user to
     accept the prompt instead of quietly dropping to the slow DUML path.
+
+    Any Android device is listed, a phone included. ADBJoystickTransport.open()
+    is what tells a controller apart, by looking for its joystick node.
     """
     out = _run_adb(["devices", "-l"], timeout=8.0)
     devices = []
@@ -140,8 +153,8 @@ def scan_adb_devices(include_unauthorized: bool = False) -> list[dict]:
 
 
 UNAUTHORIZED_HELP = (
-    "The controller is connected over USB but has not authorised this Mac for "
-    "debugging, so its real-time joystick device cannot be read.\n\n"
+    "The controller is connected over USB but has not authorised this computer "
+    "for debugging, so its real-time joystick device cannot be read.\n\n"
     "On the controller screen:\n"
     "1. Settings -> About -> tap the build number until developer mode turns on\n"
     "2. Settings -> Developer options -> enable USB debugging\n"
@@ -180,13 +193,12 @@ def find_joystick_node(serial: str | None = None) -> str | None:
             logger.info("Found joystick node %s (%s)", node, name)
             return node
 
-        abs_match = re.search(r'B: ABS=([0-9a-fA-F]+)', block)
-        if abs_match and fallback is None:
-            try:
-                if int(abs_match.group(1), 16) & 0x3F == 0x3F:
-                    fallback = (node, name)
-            except ValueError:
-                pass
+        # The mask is printed as one or more words, most significant first, so
+        # ABS_X..ABS_RZ (bits 0-5) are always in the last one.
+        abs_match = re.search(r'B: ABS=([0-9a-fA-F ]+)', block)
+        words = abs_match.group(1).split() if abs_match else []
+        if words and fallback is None and int(words[-1], 16) & 0x3F == 0x3F:
+            fallback = (node, name)
 
     if fallback:
         logger.info("Using joystick node %s (%s) by axis signature", *fallback)
@@ -281,9 +293,9 @@ class ADBJoystickTransport:
         adb = find_adb()
         if not adb:
             raise ConnectionError(
-                "adb not found. Install Android platform-tools "
-                "(brew install --cask android-platform-tools) so the app can read "
-                "the controller's joystick device."
+                f"adb not found. Install Android platform-tools "
+                f"({adb_install_hint()}) so the app can read "
+                f"the controller's joystick device."
             )
 
         devices = scan_adb_devices()
@@ -298,16 +310,19 @@ class ADBJoystickTransport:
             )
 
         if serial:
-            match = next((d for d in devices if d['serial'] == serial), None)
-            if match is None:
+            devices = [d for d in devices if d['serial'] == serial]
+            if not devices:
                 raise ConnectionError(f"Controller {serial} is not connected over ADB.")
-        else:
-            match = devices[0]
 
-        self._serial = match['serial']
-        self._model = match['model'].replace('_', ' ') or match['product']
-
-        self._node = find_joystick_node(self._serial)
+        # Take the first device that has a joystick: a phone plugged into the
+        # same computer is an ADB device too and may be listed first.
+        self._node = None
+        for match in devices:
+            self._node = find_joystick_node(match['serial'])
+            if self._node:
+                self._serial = match['serial']
+                self._model = match['model'].replace('_', ' ') or match['product']
+                break
         if not self._node:
             raise ConnectionError(
                 "Could not find the joystick input device on the controller. "

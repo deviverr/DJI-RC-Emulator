@@ -13,6 +13,9 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, SPECPATH)
+from src.version import __version__
+
 block_cipher = None
 
 
@@ -163,8 +166,8 @@ if IS_MACOS:
         info_plist={
             'CFBundleName': 'DJI RC Emulator',
             'CFBundleDisplayName': 'DJI RC Emulator',
-            'CFBundleShortVersionString': '1.1',
-            'CFBundleVersion': '1.1',
+            'CFBundleShortVersionString': __version__,
+            'CFBundleVersion': __version__,
             'NSHighResolutionCapable': True,
             'LSMinimumSystemVersion': '11.0',
             # macOS asks the user before letting the app talk to USB devices

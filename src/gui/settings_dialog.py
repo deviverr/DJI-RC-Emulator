@@ -596,10 +596,10 @@ class SettingsDialog(QDialog):
         smooth_cfg = self._config.get('smoothing', {})
         for axis in STICK_AXES:
             ax = axes_cfg.get(axis, {})
-            self._widgets[f"{axis}_expo"].setValue(int(ax.get('expo', 0.0) * 100))
-            self._widgets[f"{axis}_rate"].setValue(int(ax.get('rate', 1.0) * 100))
-            self._widgets[f"{axis}_deadzone"].setValue(int(ax.get('deadzone', 0.02) * 100))
-            self._widgets[f"{axis}_smooth"].setValue(int(smooth_cfg.get(axis, 0.0) * 100))
+            self._widgets[f"{axis}_expo"].setValue(round(ax.get('expo', 0.0) * 100))
+            self._widgets[f"{axis}_rate"].setValue(round(ax.get('rate', 1.0) * 100))
+            self._widgets[f"{axis}_deadzone"].setValue(round(ax.get('deadzone', 0.02) * 100))
+            self._widgets[f"{axis}_smooth"].setValue(round(smooth_cfg.get(axis, 0.0) * 100))
             self._widgets[f"{axis}_inverted"].setChecked(ax.get('inverted', False))
             preview = self._widgets[f"{axis}_preview"]
             preview.set_curve(ax.get('expo', 0.0), ax.get('rate', 1.0))
@@ -694,9 +694,9 @@ class SettingsDialog(QDialog):
         for rc_source in RC_BUTTON_SOURCES:
             combo = self._widgets.get(f"btn_{rc_source}")
             if combo:
-                val = combo.currentData()
-                if val:
-                    btn_map[rc_source] = val
+                # "" is stored for (none): leaving the key out would bring the
+                # default mapping back when the config is merged.
+                btn_map[rc_source] = combo.currentData() or ""
 
         # Trigger mapping
         lt_val = self._widgets['trigger_lt'].currentData() or None

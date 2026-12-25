@@ -244,13 +244,17 @@ def parse_raw_sticks(packet: bytes) -> list[int] | None:
     return list(struct.unpack_from('<' + 'H' * count, payload, 1))
 
 
-def parse_calibration(packet: bytes) -> list[tuple[int, int, int]] | None:
+def parse_calibration(packet: bytes) -> list[tuple[int, int, int] | None] | None:
     """
     Parse a 0x38 response into per-channel (min, center, max) ADC counts.
 
     Measured on an RM330:
         (491, 2039, 3698) (398, 2004, 3615) (479, 2057, 3670)
         (446, 1984, 3636) (509, 2247, 3612) (477, 2187, 3621)
+
+    The list index is the channel number, so an implausible triple becomes None
+    (that channel uses the default scaling) instead of being dropped, which
+    would hand every later channel its neighbour's calibration.
     """
     payload = _response_payload(packet, CMD_ID_STICK_CALIBRATION)
     if payload is None or len(payload) < 1 + 6:
@@ -259,7 +263,8 @@ def parse_calibration(packet: bytes) -> list[tuple[int, int, int]] | None:
     values = struct.unpack_from('<' + 'H' * count, payload, 1)
     triples = [tuple(values[i:i + 3]) for i in range(0, count - 2, 3)]
     # Reject nonsense so a bad read can't wreck the scaling
-    return [t for t in triples if t[0] < t[1] < t[2]] or None
+    checked = [t if t[0] < t[1] < t[2] else None for t in triples]
+    return checked if any(checked) else None
 
 
 # Channel order used by both 0xF5 and 0x38. Confirmed on an RM330 by moving one
@@ -285,7 +290,7 @@ RAW_INVERTED_CHANNELS = frozenset({'left_h', 'left_v'})
 
 def raw_channels_to_sticks(
     counts: list[int],
-    calibration: list[tuple[int, int, int]] | None = None,
+    calibration: list[tuple[int, int, int] | None] | None = None,
 ) -> dict:
     """
     Convert raw ADC counts into the app's 364..1684 stick range.
@@ -298,7 +303,7 @@ def raw_channels_to_sticks(
         if index >= len(counts):
             break
         value = counts[index]
-        if calibration and index < len(calibration):
+        if calibration and index < len(calibration) and calibration[index]:
             low, center, high = calibration[index]
             if value >= center:
                 span = max(1, high - center)

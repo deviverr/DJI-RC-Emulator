@@ -262,7 +262,7 @@ def _bridge_search_roots() -> list:
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     roots += [
         os.path.join(here, "dist"),
-        os.path.join(here, "xcode", "build", "Release"),
+        os.path.join(here, "xcode", "build", "Build", "Products", "Release"),
         here,
         "/Applications",
         os.path.expanduser("~/Applications"),

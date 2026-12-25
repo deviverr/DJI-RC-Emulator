@@ -170,7 +170,7 @@ class RCConnection:
 
         # Raw-ADC fast path (cmd_id 0xF5). Selected per device at connect time.
         self._use_raw_sticks = False
-        self._calibration: list[tuple[int, int, int]] | None = None
+        self._calibration: list[tuple[int, int, int] | None] | None = None
         self._last_buttons: dict = {}
 
         # Stats tracking
@@ -416,6 +416,7 @@ class RCConnection:
             except Exception:
                 pass
 
+            self._last_buttons = {}   # nothing is held on a fresh connection
             self._read_calibration()
             self._use_raw_sticks = self._probe_raw_sticks()
 
@@ -571,6 +572,10 @@ class RCConnection:
             self._close_transport()
             if not self._stop_event.is_set():
                 self._stop_event.wait(self._reconnect_interval)
+
+        # stop() gives up waiting after a few seconds. If a slow connection
+        # attempt succeeded after that, nobody else would close it.
+        self._close_transport()
 
     def _try_parse_stick(self, packet: bytes) -> dict | None:
         """Parse stick data, respecting format override."""

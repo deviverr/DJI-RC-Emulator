@@ -11,6 +11,8 @@ import logging
 import sys
 import time
 
+from src.config_manager import DEFAULT_CONFIG
+
 # --- Windows backend: vgamepad / ViGEm -------------------------------------
 try:
     import vgamepad as vg
@@ -128,24 +130,7 @@ class VirtualGamepad:
         self._initialized = False
 
         # Button mapping: rc_source -> xbox_button_name
-        self.button_map = {
-            'camera_up': 'Y',
-            'camera_down': 'B',
-            'photo': 'A',
-            'video': 'X',
-            'stick_press': 'LS',
-            'side_round': 'LB',
-            'side_arrow': 'RB',
-            'hat_up': 'DPad Up',
-            'hat_down': 'DPad Down',
-            'hat_left': 'DPad Left',
-            'hat_right': 'DPad Right',
-            'scroll_up': 'Start',
-            'scroll_down': 'Back',
-            'c1': 'LB',
-            'c2': 'RB',
-            'fn': 'Back',
-        }
+        self.button_map = dict(DEFAULT_CONFIG['button_mapping'])
 
         # Callback for gamepad status
         self.on_error = None
