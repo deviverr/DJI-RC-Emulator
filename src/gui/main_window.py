@@ -617,7 +617,7 @@ class MainWindow(QMainWindow):
         if connected:
             if self._banner_reason != 'adb_auth':
                 self._zadig_banner.setVisible(False)
-            self._status_label.setText(f"Connected ({port})")
+            self._status_label.setText("Connected")   # the status bar names the device
             self._status_label.setStyleSheet("color: #44cc44;")
             self._connect_btn.setEnabled(False)
             self._disconnect_btn.setEnabled(True)

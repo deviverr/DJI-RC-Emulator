@@ -82,8 +82,11 @@ class Application:
         app = QApplication(sys.argv)
         app.setApplicationName(__app_name__)
         app.setApplicationVersion(__version__)
-        # Use the platform's native UI font rather than hard-coding Segoe UI
-        app.setFont(QFont(UI_FONT_FAMILY))
+        # Use the platform's native UI font rather than hard-coding Segoe UI.
+        # Start from the current font: a bare QFont(family) is 12 pt everywhere.
+        font = QFont(app.font())
+        font.setFamily(UI_FONT_FAMILY)
+        app.setFont(font)
 
         # Set application icon (prefer PNG — more reliable with Qt)
         if getattr(sys, 'frozen', False):

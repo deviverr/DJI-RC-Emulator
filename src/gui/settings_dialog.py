@@ -407,7 +407,13 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         layout.addStretch()
-        return widget
+
+        # 16 rows do not fit every screen; without scrolling they get squashed
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(widget)
+        return scroll
 
     def _build_triggers_tab(self) -> QWidget:
         widget = QWidget()

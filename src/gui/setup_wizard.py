@@ -2,6 +2,7 @@
 First-run setup wizard and tutorial cards for DJI RC Emulator.
 Shows step-by-step setup guidance on first launch.
 """
+import importlib.util
 import os
 import sys
 import subprocess
@@ -219,7 +220,7 @@ class SetupWizard(QDialog):
                 f"ViGEm Bus Driver — {status}",
                 "Required for virtual Xbox 360 gamepad emulation.\n\n"
                 "Download from: github.com/nefarius/ViGEmBus/releases\n"
-                "Install ViGEmBus_Setup_x64.msi and reboot.",
+                "Run the installer from the latest release and reboot.",
                 color
             ))
 
@@ -438,9 +439,9 @@ def check_missing_deps() -> dict:
         if sys.platform == 'win32':
             required.insert(1, ("vgamepad", "vgamepad"))
         for pkg, import_name in required:
-            try:
-                __import__(import_name)
-            except ImportError:
+            # Only look the package up. Importing vgamepad connects to the ViGEm
+            # driver and raises RuntimeError when that is not installed.
+            if importlib.util.find_spec(import_name) is None:
                 missing_pkgs.append(pkg)
         if missing_pkgs:
             missing['packages'] = missing_pkgs
@@ -454,18 +455,12 @@ def check_missing_deps() -> dict:
         missing['adb'] = True
 
     if sys.platform == 'win32':
-        # Check ViGEm — use ctypes probe to avoid triggering vgamepad DLL load issues
-        try:
-            import ctypes
-            ctypes.WinDLL("ViGEmClient.dll")
-        except (OSError, AttributeError):
-            # DLL not in PATH, try checking via vgamepad's known path
-            try:
-                import vgamepad
-                gp = vgamepad.VX360Gamepad()
-                del gp
-            except Exception:
-                missing['vigem'] = True
+        # Importing vgamepad connects to the driver, so a successful import is
+        # the proof that it is installed. ViGEmClient.dll says nothing: it ships
+        # with this app.
+        from src.gamepad import VGAMEPAD_AVAILABLE
+        if not VGAMEPAD_AVAILABLE:
+            missing['vigem'] = True
     elif sys.platform == 'darwin':
         # Probe whether macOS will actually hand us a virtual HID device
         try:

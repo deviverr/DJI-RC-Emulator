@@ -3,8 +3,10 @@ import json
 import os
 import plistlib
 import re
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -80,6 +82,16 @@ class Dialog(unittest.TestCase):
         config['smoothing']['left_h'] = 0.58
         values = self.dialog(config)._gather_values()
         self.assertEqual({k: config[k] for k in values}, values)
+
+
+class Wizard(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'ViGEm is Windows only')
+    def test_reports_the_driver_state(self):
+        from src import gamepad
+        from src.gui.setup_wizard import check_missing_deps
+        for installed in (True, False):
+            with mock.patch.object(gamepad, 'VGAMEPAD_AVAILABLE', installed):
+                self.assertEqual('vigem' in check_missing_deps(), not installed)
 
 
 class Version(unittest.TestCase):
