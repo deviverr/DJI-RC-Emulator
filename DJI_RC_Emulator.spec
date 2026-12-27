@@ -166,6 +166,8 @@ if IS_MACOS:
         bundle_identifier='art.deviver.djircemulator',
         info_plist={
             'CFBundleName': 'DJI RC Emulator',
+            # Behind a game macOS would put the app to sleep, and the gamepad with it
+            'LSAppNapIsDisabled': True,
             'CFBundleDisplayName': 'DJI RC Emulator',
             'CFBundleShortVersionString': __version__,
             'CFBundleVersion': __version__,
