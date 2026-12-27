@@ -8,7 +8,7 @@ games receive after the curves and the mapping.
 import re
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -65,7 +65,6 @@ def svg_path(text: str) -> QPainterPath:
 
 
 def mirrored(path: QPainterPath) -> QPainterPath:
-    from PySide6.QtGui import QTransform
     return QTransform(-1, 0, 0, 1, _MIRROR_WIDTH, 0).map(path)
 
 
@@ -138,6 +137,7 @@ class ProblemRow(QWidget):
 
     def __init__(self, title: str, detail: str, action: str, on_click, parent=None):
         super().__init__(parent)
+        self.texts = (title, detail, action)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         texts = QVBoxLayout()
@@ -187,14 +187,13 @@ class Screen(QWidget):
     def show_message(self, title: str, subtitle: str, detail: str = "",
                      bars: bool = False, problems: tuple = ()):
         """problems: (title, detail, button text, callback) for each missing thing."""
-        for row in self.rows:
-            row.hide()
-            row.deleteLater()
-        self.rows = []
-        for problem in problems:
-            row = ProblemRow(*problem)
-            self._row_box.addWidget(row)
-            self.rows.append(row)
+        if [problem[:3] for problem in problems] != [row.texts for row in self.rows]:
+            for row in self.rows:
+                row.hide()
+                row.deleteLater()
+            self.rows = [ProblemRow(*problem) for problem in problems]
+            for row in self.rows:
+                self._row_box.addWidget(row)
         align = Qt.AlignmentFlag.AlignLeft if problems else Qt.AlignmentFlag.AlignHCenter
         for label, text in ((self.title, title), (self.subtitle, subtitle), (self.detail, detail)):
             label.setText(text)

@@ -72,3 +72,4 @@ def start_logging():
 def set_detailed(on: bool):
     """Also record debug messages."""
     logging.getLogger().setLevel(logging.DEBUG if on else logging.INFO)
+    logging.getLogger('usb').setLevel(logging.INFO)     # pyusb reports every transfer
