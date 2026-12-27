@@ -22,57 +22,147 @@ import sys
 
 logger = logging.getLogger(__name__)
 
-# HID report descriptor: 4 x 16-bit stick axes, 2 x 8-bit triggers, 16 buttons.
-# Layout matches what SDL/Unity map onto an Xbox-style pad:
-#   X, Y   -> left stick        Rx, Ry -> right stick
-#   Z      -> left trigger      Rz     -> right trigger
+# The pad presents itself as an Xbox Wireless Controller, as ViGEm does on
+# Windows. Apple's GameController framework only accepts pads it knows, so games
+# built on it (Roblox, for one) see nothing under an identity of our own.
+VENDOR_ID, PRODUCT_ID = 0x045E, 0x0B13
+
+# That controller's input report, as it sends it over Bluetooth
 REPORT_DESCRIPTOR = bytes([
-    0x05, 0x01,        # Usage Page (Generic Desktop)
-    0x09, 0x05,        # Usage (Game Pad)
-    0xA1, 0x01,        # Collection (Application)
-    0x85, 0x01,        #   Report ID (1)
-    0x09, 0x01,        #   Usage (Pointer)
-    0xA1, 0x00,        #   Collection (Physical)
-    0x09, 0x30,        #     Usage (X)
-    0x09, 0x31,        #     Usage (Y)
-    0x09, 0x33,        #     Usage (Rx)
-    0x09, 0x34,        #     Usage (Ry)
-    0x16, 0x00, 0x80,  #     Logical Minimum (-32768)
-    0x26, 0xFF, 0x7F,  #     Logical Maximum (32767)
-    0x75, 0x10,        #     Report Size (16)
-    0x95, 0x04,        #     Report Count (4)
-    0x81, 0x02,        #     Input (Data, Var, Abs)
-    0xC0,              #   End Collection
-    0x09, 0x32,        #   Usage (Z)   — left trigger
-    0x09, 0x35,        #   Usage (Rz)  — right trigger
-    0x15, 0x00,        #   Logical Minimum (0)
-    0x26, 0xFF, 0x00,  #   Logical Maximum (255)
-    0x75, 0x08,        #   Report Size (8)
-    0x95, 0x02,        #   Report Count (2)
-    0x81, 0x02,        #   Input (Data, Var, Abs)
-    0x05, 0x09,        #   Usage Page (Button)
-    0x19, 0x01,        #   Usage Minimum (Button 1)
-    0x29, 0x10,        #   Usage Maximum (Button 16)
-    0x15, 0x00,        #   Logical Minimum (0)
-    0x25, 0x01,        #   Logical Maximum (1)
-    0x75, 0x01,        #   Report Size (1)
-    0x95, 0x10,        #   Report Count (16)
-    0x81, 0x02,        #   Input (Data, Var, Abs)
-    0xC0,              # End Collection
+    0x05, 0x01,                    # Usage Page (Generic Desktop)
+    0x09, 0x05,                    # Usage (Game Pad)
+    0xA1, 0x01,                    # Collection (Application)
+    0x85, 0x01,                    #   Report ID (1)
+    0x09, 0x01,                    #   Usage (Pointer)
+    0xA1, 0x00,                    #   Collection (Physical)
+    0x09, 0x30,                    #     Usage (X)
+    0x09, 0x31,                    #     Usage (Y)
+    0x15, 0x00,                    #     Logical Minimum (0)
+    0x27, 0xFF, 0xFF, 0x00, 0x00,  #     Logical Maximum (65535)
+    0x95, 0x02,                    #     Report Count (2)
+    0x75, 0x10,                    #     Report Size (16)
+    0x81, 0x02,                    #     Input (Data, Var, Abs)
+    0xC0,                          #   End Collection
+    0x09, 0x01,                    #   Usage (Pointer)
+    0xA1, 0x00,                    #   Collection (Physical)
+    0x09, 0x32,                    #     Usage (Z)  - right stick X
+    0x09, 0x35,                    #     Usage (Rz) - right stick Y
+    0x15, 0x00,                    #     Logical Minimum (0)
+    0x27, 0xFF, 0xFF, 0x00, 0x00,  #     Logical Maximum (65535)
+    0x95, 0x02,                    #     Report Count (2)
+    0x75, 0x10,                    #     Report Size (16)
+    0x81, 0x02,                    #     Input (Data, Var, Abs)
+    0xC0,                          #   End Collection
+    0x05, 0x02,                    #   Usage Page (Simulation)
+    0x09, 0xC5,                    #   Usage (Brake) - left trigger
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x26, 0xFF, 0x03,              #   Logical Maximum (1023)
+    0x95, 0x01,                    #   Report Count (1)
+    0x75, 0x0A,                    #   Report Size (10)
+    0x81, 0x02,                    #   Input (Data, Var, Abs)
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x25, 0x00,                    #   Logical Maximum (0)
+    0x75, 0x06,                    #   Report Size (6)
+    0x95, 0x01,                    #   Report Count (1)
+    0x81, 0x03,                    #   Input (Const) - padding
+    0x05, 0x02,                    #   Usage Page (Simulation)
+    0x09, 0xC4,                    #   Usage (Accelerator) - right trigger
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x26, 0xFF, 0x03,              #   Logical Maximum (1023)
+    0x95, 0x01,                    #   Report Count (1)
+    0x75, 0x0A,                    #   Report Size (10)
+    0x81, 0x02,                    #   Input (Data, Var, Abs)
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x25, 0x00,                    #   Logical Maximum (0)
+    0x75, 0x06,                    #   Report Size (6)
+    0x95, 0x01,                    #   Report Count (1)
+    0x81, 0x03,                    #   Input (Const) - padding
+    0x05, 0x01,                    #   Usage Page (Generic Desktop)
+    0x09, 0x39,                    #   Usage (Hat Switch) - D-pad
+    0x15, 0x01,                    #   Logical Minimum (1)
+    0x25, 0x08,                    #   Logical Maximum (8)
+    0x35, 0x00,                    #   Physical Minimum (0)
+    0x46, 0x3B, 0x01,              #   Physical Maximum (315)
+    0x66, 0x14, 0x00,              #   Unit (Degrees)
+    0x75, 0x04,                    #   Report Size (4)
+    0x95, 0x01,                    #   Report Count (1)
+    0x81, 0x42,                    #   Input (Data, Var, Abs, Null)
+    0x75, 0x04,                    #   Report Size (4)
+    0x95, 0x01,                    #   Report Count (1)
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x25, 0x00,                    #   Logical Maximum (0)
+    0x35, 0x00,                    #   Physical Minimum (0)
+    0x45, 0x00,                    #   Physical Maximum (0)
+    0x65, 0x00,                    #   Unit (None)
+    0x81, 0x03,                    #   Input (Const) - padding
+    0x05, 0x09,                    #   Usage Page (Button)
+    0x19, 0x01,                    #   Usage Minimum (Button 1)
+    0x29, 0x0F,                    #   Usage Maximum (Button 15)
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x25, 0x01,                    #   Logical Maximum (1)
+    0x75, 0x01,                    #   Report Size (1)
+    0x95, 0x0F,                    #   Report Count (15)
+    0x81, 0x02,                    #   Input (Data, Var, Abs)
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x25, 0x00,                    #   Logical Maximum (0)
+    0x75, 0x01,                    #   Report Size (1)
+    0x95, 0x01,                    #   Report Count (1)
+    0x81, 0x03,                    #   Input (Const) - padding
+    0x05, 0x0C,                    #   Usage Page (Consumer)
+    0x0A, 0xB2, 0x00,              #   Usage (Record) - Share button
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x25, 0x01,                    #   Logical Maximum (1)
+    0x95, 0x01,                    #   Report Count (1)
+    0x75, 0x01,                    #   Report Size (1)
+    0x81, 0x02,                    #   Input (Data, Var, Abs)
+    0x15, 0x00,                    #   Logical Minimum (0)
+    0x25, 0x00,                    #   Logical Maximum (0)
+    0x75, 0x07,                    #   Report Size (7)
+    0x95, 0x01,                    #   Report Count (1)
+    0x81, 0x03,                    #   Input (Const) - padding
+    0xC0,                          # End Collection
 ])
 
-# Report: id + 4 signed axes + 2 unsigned triggers + button bitmask
-_REPORT_FORMAT = "<BhhhhBBH"
+# Report: id, 4 stick axes, 2 triggers, D-pad hat, 15 buttons, Share button
+_REPORT_FORMAT = "<BHHHHHHBHB"
 REPORT_SIZE = struct.calcsize(_REPORT_FORMAT)
 
-# Bit position in the report for each Xbox button name. The names match the
-# ones the config/GUI already use, so button mapping carries over unchanged.
+# Bit of each button in the mask given to send(). The names match the ones the
+# config/GUI already use. The first 15 bits go into the report as they are; the
+# D-pad is not made of buttons there and becomes the hat value.
 BUTTON_BITS = {
-    'A': 0, 'B': 1, 'X': 2, 'Y': 3,
-    'LB': 4, 'RB': 5, 'Back': 6, 'Start': 7,
-    'LS': 8, 'RS': 9,
-    'DPad Up': 10, 'DPad Down': 11, 'DPad Left': 12, 'DPad Right': 13,
+    'A': 0, 'B': 1, 'X': 3, 'Y': 4,
+    'LB': 6, 'RB': 7, 'Back': 10, 'Start': 11,
+    'LS': 13, 'RS': 14,
+    'DPad Up': 16, 'DPad Down': 17, 'DPad Left': 18, 'DPad Right': 19,
 }
+
+# (right - left, down - up) -> hat value, clockwise from up; 0 is released
+_HAT = {(0, 0): 0, (0, -1): 1, (1, -1): 2, (1, 0): 3, (1, 1): 4,
+        (0, 1): 5, (-1, 1): 6, (-1, 0): 7, (-1, -1): 8}
+
+
+def pack_report(lx: int, ly: int, rx: int, ry: int,
+                left_trigger: int, right_trigger: int, buttons: int) -> bytes:
+    """
+    Build one input report.
+
+    Axes are signed 16-bit (-32768..32767), triggers 0..255, buttons a mask
+    indexed by BUTTON_BITS.
+    """
+    def axis(v):
+        return max(-32768, min(32767, int(v))) + 32768
+
+    def trigger(v):
+        return max(0, min(255, int(v))) * 1023 // 255
+
+    up, down, left, right = (buttons >> bit & 1 for bit in range(16, 20))
+    return struct.pack(
+        _REPORT_FORMAT, 0x01, axis(lx), axis(ly), axis(rx), axis(ry),
+        trigger(left_trigger), trigger(right_trigger),
+        _HAT[right - left, down - up], buttons & 0x7FFF, 0,
+    )
+
 
 MACOS_AVAILABLE = sys.platform == 'darwin'
 
@@ -160,12 +250,12 @@ class MacVirtualGamepad:
         self._cf = _CoreFoundation()
         properties = self._cf.dictionary({
             "ReportDescriptor": REPORT_DESCRIPTOR,
-            "VendorID": 0x2CA3,          # DJI, so the device is recognisable
-            "ProductID": 0x0001,
+            "VendorID": VENDOR_ID,
+            "ProductID": PRODUCT_ID,
             "Product": self._product,
             "Manufacturer": "deviver",
             "SerialNumber": "DJIRCEMU1",
-            "VersionNumber": 0x0100,
+            "VersionNumber": 0x0500,
             "PrimaryUsagePage": 0x01,    # Generic Desktop
             "PrimaryUsage": 0x05,        # Game Pad
         })
@@ -205,27 +295,11 @@ class MacVirtualGamepad:
 
     def send(self, lx: int, ly: int, rx: int, ry: int,
              left_trigger: int, right_trigger: int, buttons: int) -> None:
-        """
-        Push one input report.
-
-        Axes are signed 16-bit (-32768..32767), triggers 0..255,
-        buttons a 16-bit mask indexed by BUTTON_BITS.
-        """
+        """Push one input report; see pack_report() for the ranges."""
         if not self._device:
             return
 
-        def clamp_axis(v: int) -> int:
-            return max(-32768, min(32767, int(v)))
-
-        def clamp_byte(v: int) -> int:
-            return max(0, min(255, int(v)))
-
-        report = struct.pack(
-            _REPORT_FORMAT, 0x01,
-            clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry),
-            clamp_byte(left_trigger), clamp_byte(right_trigger),
-            buttons & 0xFFFF,
-        )
+        report = pack_report(lx, ly, rx, ry, left_trigger, right_trigger, buttons)
         # Skip identical reports — the RC polls far faster than anything reads
         if report == self._last_report:
             return
@@ -378,18 +452,7 @@ class BridgeGamepad:
         if not self.is_open:
             return
 
-        def clamp_axis(v):
-            return max(-32768, min(32767, int(v)))
-
-        def clamp_byte(v):
-            return max(0, min(255, int(v)))
-
-        report = struct.pack(
-            _REPORT_FORMAT, 0x01,
-            clamp_axis(lx), clamp_axis(ly), clamp_axis(rx), clamp_axis(ry),
-            clamp_byte(left_trigger), clamp_byte(right_trigger),
-            buttons & 0xFFFF,
-        )
+        report = pack_report(lx, ly, rx, ry, left_trigger, right_trigger, buttons)
         if report == self._last_report:
             return
         self._last_report = report
