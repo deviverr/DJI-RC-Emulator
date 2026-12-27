@@ -134,9 +134,19 @@ Mac, not over SSH (`errSecInternalComponent` means the keychain was locked).
 
 Then run `./build.sh`: it puts a signed bridge into the app, under
 `Contents/Helpers`. The app also finds a bridge beside its own bundle or in
-`/Applications`. `build_bridge.sh` signs for development, so the result only runs
-on Macs registered with your team. A release needs the bridge exported with a
-Developer ID certificate and profile; `build.sh` refuses to notarise without it.
+`/Applications`.
+
+Signed this way the bridge only runs on Macs registered with your team. For a
+release, create a **Developer ID** profile for the bridge's App ID at
+**Certificates, Identifiers & Profiles → Profiles** (Xcode cannot make it: it
+asks for the development variant of the capability), open the file once to
+install it, and pass its name:
+
+```bash
+DEVELOPMENT_TEAM=ABCDE12345 BRIDGE_PROFILE="My profile" ./xcode/build_bridge.sh
+```
+
+`build.sh` refuses to notarise an app whose bridge is not signed with Developer ID.
 
 Check where it stands at any point:
 
