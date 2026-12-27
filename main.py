@@ -133,19 +133,11 @@ class Application:
         self.gamepad.on_error = self._on_error
 
         # Initialize virtual gamepad
-        if not GAMEPAD_AVAILABLE:
-            if sys.platform == 'win32':
-                self.window.set_gamepad_status("MISSING: Install ViGEm")
-            else:
-                self.window.set_gamepad_status("Unavailable — visualiser only")
-            self.window.set_statusbar(unavailable_message())
-        elif self.gamepad.initialize():
-            if BACKEND == "vigem":
-                self.window.set_gamepad_status("Xbox 360 Controller ready")
-            else:
-                self.window.set_gamepad_status("Virtual HID gamepad ready")
+        if GAMEPAD_AVAILABLE:
+            self.gamepad.initialize()
         else:
-            self.window.set_gamepad_status("Unavailable — visualiser only")
+            self.window.set_statusbar(unavailable_message())
+        self._show_gamepad_status()
 
         # Stats timer — update stats bar once per second
         self._stats_timer = QTimer()
@@ -166,6 +158,18 @@ class Application:
         self._force_win32_icon()
 
         return app.exec()
+
+    def _show_gamepad_status(self):
+        if self.gamepad.is_initialized:
+            text = ("Xbox 360 Controller ready" if BACKEND == "vigem"
+                    else "Virtual HID gamepad ready")
+        elif self.gamepad.needs_permission:
+            text = "Allow in Privacy → Accessibility"
+        elif not GAMEPAD_AVAILABLE and sys.platform == 'win32':
+            text = "MISSING: Install ViGEm"
+        else:
+            text = "Unavailable — visualiser only"
+        self.window.set_gamepad_status(text)
 
     def _force_win32_icon(self):
         """Use Win32 API to set the icon directly on the HWND — ensures taskbar icon."""
@@ -287,6 +291,8 @@ class Application:
 
     def _update_stats(self):
         """Push connection stats to the main window (called at 1 Hz)."""
+        if self.window and self.gamepad.retry_after_permission():
+            self._show_gamepad_status()
         if self.window and self.rc.connected:
             self.window.update_stats(
                 self.rc.packets_per_sec,

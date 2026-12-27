@@ -11,9 +11,8 @@
 #   NOTARY_PROFILE     notarytool keychain profile name. When set, the signed
 #                      app is zipped, submitted, and the ticket stapled.
 #
-# The virtual gamepad additionally needs the managed entitlement
-# com.apple.developer.hid.virtual.device and a provisioning profile carrying it
-# at packaging/embedded.provisionprofile. See docs/MACOS_GAMEPAD.md.
+# The virtual gamepad additionally needs a signed bridge: run
+# xcode/build_bridge.sh first. See docs/MACOS_GAMEPAD.md.
 #
 # One-time notarytool setup:
 #   xcrun notarytool store-credentials "djirc" \
@@ -51,6 +50,24 @@ else
     echo "No provisioning profile — building without the virtual-HID entitlement."
 fi
 
+# The signed bridge owns the virtual gamepad (see xcode/build_bridge.sh). It is
+# embedded as built: signing it again here would drop its entitlement.
+BRIDGE="xcode/build/Build/Products/Release/DJI RC Bridge.app"
+if [ -f "$BRIDGE/Contents/embedded.provisionprofile" ] &&
+   codesign -d --entitlements - "$BRIDGE" 2>/dev/null | grep -q "hid.virtual.device"; then
+    if [ -n "${NOTARY_PROFILE:-}" ] &&
+       ! codesign -dvv "$BRIDGE" 2>&1 | grep -q "Authority=Developer ID Application"; then
+        echo "The bridge is signed for development only — a release needs it signed"
+        echo "with Developer ID. See docs/MACOS_GAMEPAD.md."
+        exit 1
+    fi
+    echo "Embedding the signed bridge"
+    mkdir -p "$APP/Contents/Helpers"
+    ditto "$BRIDGE" "$APP/Contents/Helpers/DJI RC Bridge.app"
+else
+    echo "No signed bridge — the app will not create a gamepad."
+fi
+
 SIGN_ID="${CODESIGN_IDENTITY:--}"   # "-" means ad-hoc
 
 # Sign nested code first, then the bundle. --deep is deprecated and skips
@@ -76,6 +93,8 @@ codesign --verify --strict --verbose=2 "$APP" 2>&1 | sed 's/^/  /'
 
 if codesign -d --entitlements - "$APP" 2>&1 | grep -q "hid.virtual.device"; then
     echo "  entitlement: com.apple.developer.hid.virtual.device present"
+elif [ -d "$APP/Contents/Helpers/DJI RC Bridge.app" ]; then
+    echo "  entitlement: carried by the embedded bridge"
 else
     echo "  entitlement: no virtual-HID entitlement (app runs as a visualiser)"
 fi

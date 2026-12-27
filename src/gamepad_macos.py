@@ -3,8 +3,7 @@ macOS virtual gamepad backend.
 
 macOS has no ViGEm equivalent. The closest built-in mechanism is
 IOHIDUserDevice (IOKit), which lets a userspace process publish a HID device
-that the rest of the system — including SDL, Unity and Apple's GameController
-framework — sees as a real gamepad.
+that the rest of the system sees as a real gamepad.
 
 Since macOS 11 the kernel only hands out an IOHIDUserDevice to a process whose
 code signature carries the `com.apple.developer.hid.virtual.device` entitlement.
@@ -237,6 +236,29 @@ class MacVirtualGamepad:
             logger.debug("IOHIDUserDeviceHandleReport returned %#x", result & 0xFFFFFFFF)
 
 
+# --- Permission from the user -------------------------------------------------
+
+def input_control_allowed() -> bool:
+    """
+    Whether the user lets this app control the Mac (Privacy -> Accessibility).
+
+    Besides Apple's entitlement, macOS wants this consent before it creates a
+    virtual input device. It asks it of the app that started the bridge, not of
+    the bridge. Terminal and SSH often have it already, Finder launches do not.
+    """
+    lib = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
+    lib.CGPreflightPostEventAccess.restype = ctypes.c_bool   # what the kernel checks
+    lib.AXIsProcessTrusted.restype = ctypes.c_bool           # the switch in Settings
+    return lib.CGPreflightPostEventAccess() or lib.AXIsProcessTrusted()
+
+
+def ask_for_input_control() -> None:
+    """Show the system's request and list this app under Accessibility."""
+    lib = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
+    lib.CGRequestPostEventAccess.restype = ctypes.c_bool
+    lib.CGRequestPostEventAccess()
+
+
 # --- Signed helper bridge -----------------------------------------------------
 #
 # The entitlement can only be granted to a signed bundle carrying a provisioning
@@ -255,11 +277,12 @@ def _bridge_search_roots() -> list:
     roots = []
     if getattr(sys, 'frozen', False):
         exe_dir = os.path.dirname(sys.executable)
-        # Inside our own .app: Contents/MacOS -> Contents/Resources, and beside it
+        # Inside our own .app (build.sh puts it in Contents/Helpers), and beside it
         roots += [
+            os.path.join(exe_dir, "..", "Helpers"),
             os.path.join(exe_dir, "..", "Resources"),
             exe_dir,
-            os.path.join(exe_dir, "..", ".."),
+            os.path.join(exe_dir, "..", "..", ".."),
         ]
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     roots += [

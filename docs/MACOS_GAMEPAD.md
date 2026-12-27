@@ -74,14 +74,29 @@ Capabilities list, and you cannot self-issue it.
    provisioning and entitlements. Describe the use case: a virtual HID gamepad
    mirroring a physically attached DJI remote controller so simulators can read
    it.
-3. When granted, enable the entitlement on the App ID for
-   `art.deviver.djircemulator` in **Certificates, Identifiers & Profiles**, then
-   generate a provisioning profile for it. A **Developer ID** profile for
-   release; a **Development** profile is enough to test locally first.
+3. When granted, open the bridge's App ID (`art.deviver.djircemulator.bridge`)
+   under **Certificates, Identifiers & Profiles → Identifiers**, tick **HID
+   Virtual Device** on the *Capabilities* tab and save. The approval alone does
+   nothing until this is done. Xcode then makes the development profile by
+   itself; a release needs a **Developer ID** certificate and profile.
 
 macOS 15 and later also expose `CoreHID.HIDVirtualDevice`, a supported public
 API for the same thing. It requires exactly the same entitlement, so it is not a
 way around this step.
+
+## The user's permission
+
+The entitlement is not enough on its own. macOS also asks the *user*: the app
+has to be allowed under **System Settings → Privacy & Security →
+Accessibility**, once. Without it the kernel refuses the device
+(`kTCCServicePostEvent denied` in the system log) although everything is signed
+correctly. The app shows the system's request on the first start and creates the
+gamepad as soon as it is switched on, without a restart.
+
+macOS checks this for the program that started the bridge. Terminal and SSH
+often have the permission already, so a test from there passes while the same
+app opened from Finder is refused. An ad-hoc signed app loses the permission on
+every rebuild; one signed with a certificate keeps it.
 
 ## The bridge, and why it exists
 
@@ -114,37 +129,47 @@ Or from the terminal:
 DEVELOPMENT_TEAM=ABCDE12345 ./xcode/build_bridge.sh
 ```
 
-The result must end up somewhere the app looks: `dist/`, beside the app bundle,
-or `/Applications`. The script copies it into `dist/`.
+Signing needs the key in your login keychain, so run this in Terminal on the
+Mac, not over SSH (`errSecInternalComponent` means the keychain was locked).
+
+Then run `./build.sh`: it puts a signed bridge into the app, under
+`Contents/Helpers`. The app also finds a bridge beside its own bundle or in
+`/Applications`. `build_bridge.sh` signs for development, so the result only runs
+on Macs registered with your team. A release needs the bridge exported with a
+Developer ID certificate and profile; `build.sh` refuses to notarise without it.
 
 Check where it stands at any point:
 
 ```bash
-"dist/DJI RC Bridge.app/Contents/MacOS/DJI RC Bridge" < /dev/null
+"xcode/build/Build/Products/Release/DJI RC Bridge.app/Contents/MacOS/DJI RC Bridge" < /dev/null
 ```
 
 `READY DJI RC Virtual Gamepad` means it works. `REFUSED ...` means the
-entitlement is not in effect yet.
+entitlement is not in effect, or the program you started it from lacks the
+permission described above.
 
 ## Verifying
 
 ```bash
-# Is the entitlement actually on the built binary?
-codesign -d --entitlements - "dist/DJI RC Emulator.app" 2>&1 | grep hid.virtual
+# Is the entitlement on the bridge inside the app?
+codesign -d --entitlements - "dist/DJI RC Emulator.app/Contents/Helpers/DJI RC Bridge.app" 2>&1 | grep hid.virtual
 
 # Does macOS hand over a device?
 ./tools/check_virtual_hid.py
 ```
 
 `tools/check_virtual_hid.py` prints `SUCCESS` and the device it created, or the
-precise reason it was refused. The app runs the same check at launch: when it
-passes, the status line reads **Virtual HID gamepad ready** and games see a
-controller named *DJI RC Virtual Gamepad*.
+reason it was refused. In the app the status line reads **Virtual HID gamepad
+ready**, and games see a controller named *DJI RC Virtual Gamepad*.
 
 ## What the gamepad looks like
 
-`src/gamepad_macos.py` publishes a standard HID gamepad, so SDL, Unity and
-Apple's GameController framework all recognise it without a custom mapping:
+The bridge publishes a standard HID gamepad (macOS 15 or newer). Programs that
+read HID devices see it; this was checked with `IOHIDManager` on macOS 27. In
+the same test Apple's GameController framework did **not** list it, so games
+that only use that framework may not find it. Up is negative on `Y` and `Ry`,
+as HID defines it. All eight stick directions and both dials were checked with a
+real DJI RC (RM330).
 
 | Element | Report field | Range |
 |---------|--------------|-------|

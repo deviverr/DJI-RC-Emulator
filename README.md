@@ -184,7 +184,7 @@ the computer. They stay in the mapping list for models that do send them.
 
 | Controller | Status |
 |-----------|--------|
-| DJI RC (RM330) | ✅ Tested in development (1.1 on Windows, the 1.2 port on macOS) |
+| DJI RC (RM330) | ✅ Tested with the real controller: 1.1 on Windows, sticks and dials with the virtual gamepad on macOS 27. No buttons over plain USB |
 | DJI RC-N1 | Should work (same protocol) |
 | DJI RC 231 (Mavic 3) | Should work (same protocol) |
 | DJI RC-N2 | Should work (same protocol) |
@@ -247,11 +247,11 @@ export NOTARY_PROFILE="djirc"
 signature, submits for notarisation, staples the ticket and reports the
 Gatekeeper verdict. Without `NOTARY_PROFILE` it stops after signing.
 
-To include the virtual gamepad, drop the provisioning profile carrying
-`com.apple.developer.hid.virtual.device` at
-`packaging/embedded.provisionprofile` first — `build.sh` detects it, embeds it,
-and switches to `packaging/entitlements-hid.plist`. See
-[docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
+To include the virtual gamepad, build and sign the bridge first with
+`DEVELOPMENT_TEAM=TEAMID ./xcode/build_bridge.sh`; `build.sh` then puts it into
+the app. That script signs for development, which only works on Macs registered
+with your team; a release needs the bridge signed with Developer ID, which is
+not scripted yet. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 ---
 
@@ -262,7 +262,10 @@ and switches to `packaging/entitlements-hid.plist`. See
 - Reboot after installing
 
 ### "Unavailable — visualiser only" (macOS)
-- Expected unless the app is signed with the virtual-HID entitlement
+- If it says *Allow in Privacy → Accessibility*, turn on DJI RC Emulator under
+  System Settings → Privacy & Security → Accessibility
+- Expected unless the app contains a bridge signed with the virtual-HID
+  entitlement, or on macOS 14 (the bridge needs macOS 15)
 - The RC connection, stick visualiser and all tuning still work
 - See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md)
 
