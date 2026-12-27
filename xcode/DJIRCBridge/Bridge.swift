@@ -164,7 +164,8 @@ struct Bridge {
             product: "DJI RC Virtual Gamepad",
             manufacturer: "deviver",
             versionNumber: 0x0500,
-            serialNumber: "DJIRCEMU1"
+            // Of two pads with one serial, GameController drops both when either goes
+            serialNumber: "DJIRCEMU-\(getpid())"
         )
 
         guard let device = HIDVirtualDevice(properties: properties) else {

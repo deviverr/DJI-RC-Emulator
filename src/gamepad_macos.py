@@ -254,7 +254,8 @@ class MacVirtualGamepad:
             "ProductID": PRODUCT_ID,
             "Product": self._product,
             "Manufacturer": "deviver",
-            "SerialNumber": "DJIRCEMU1",
+            # Of two pads with one serial, GameController drops both when either goes
+            "SerialNumber": f"DJIRCEMU-{os.getpid()}",
             "VersionNumber": 0x0500,
             "PrimaryUsagePage": 0x01,    # Generic Desktop
             "PrimaryUsage": 0x05,        # Game Pad
