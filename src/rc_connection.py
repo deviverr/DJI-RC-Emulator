@@ -192,6 +192,7 @@ class RCConnection:
         self.on_stick_data = None
         self.on_connection_changed = None
         self.on_raw_packet = None
+        self._last_error = ""
         self.on_error = None
 
     @property
@@ -293,6 +294,8 @@ class RCConnection:
             self._fire_connection_changed(False, "")
 
     def _fire_connection_changed(self, connected: bool, port: str):
+        self._last_error = ""
+        logger.info("Connected: %s", port) if connected else logger.info("Disconnected")
         if self.on_connection_changed:
             try:
                 self.on_connection_changed(connected, port)
@@ -324,7 +327,9 @@ class RCConnection:
                 pass
 
     def _fire_error(self, msg: str):
-        logger.error(msg)
+        if msg != self._last_error:     # retries would fill the log with it
+            logger.error(msg)
+            self._last_error = msg
         if self.on_error:
             try:
                 self.on_error(msg)

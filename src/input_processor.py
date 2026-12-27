@@ -168,9 +168,11 @@ class InputProcessor:
         """
         # Normalize all stick axes
         normalized = {}
+        stick_input = {}        # where the sticks are, for the display
         for axis in STICK_AXES:
             raw = raw_data.get(axis, RAW_CENTER)
             val = normalize_raw(raw)
+            stick_input[axis] = val
 
             # Apply inversion
             if self.inverted.get(axis, False):
@@ -191,7 +193,7 @@ class InputProcessor:
             normalized[axis] = val
 
         # Apply axis remapping and convert to gamepad range
-        result = {}
+        result = {'stick_input': stick_input}
         for gamepad_axis, physical_axis in self.axis_map.items():
             val = normalized.get(physical_axis, 0.0)
             result[gamepad_axis] = to_gamepad_range(val)

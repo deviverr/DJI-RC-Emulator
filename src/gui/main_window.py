@@ -1,112 +1,47 @@
 """
-Main application window for DJI RC Emulator.
-Shows connection status, stick visualizers, axis values, and settings access.
+Main window: the live drawing of the controller, the settings beside it and the log.
+
+What is missing before a game can use the controller is written on the drawn
+controller's screen, with a button that helps.
 """
+import copy
 import logging
+import os
 import sys
 import threading
 
-from PySide6.QtCore import Qt, QTimer, Signal, Slot, QRectF
-from PySide6.QtGui import QFont, QColor, QIcon, QPainter, QPen, QBrush
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QPushButton, QComboBox, QGroupBox, QFrame, QStatusBar,
-    QMessageBox, QSplitter, QProgressBar, QSizePolicy,
+    QApplication, QHBoxLayout, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from src.version import __version__, __app_name__, __author__, __website__, __kofi__, __description__
-from src.gui import UI_FONT_FAMILY, MONO_FONT_FAMILY
-from src.gui.stick_widget import StickWidget
-from src.rc_connection import list_all_ports, scan_all_devices
-from src.usb_transport import is_usb_available
-
+from src.adb_transport import UNAUTHORIZED_HELP, adb_install_hint, is_adb_available
+from src.config_manager import DEFAULT_CONFIG
+from src.gui import controls, theme
+from src.gui.controller_view import ControllerView
+from src.gui.controls import Choice, MenuButton, label
+from src.gui.log_view import LogView
+from src.gui.settings_panel import BUTTON_NAMES, CONTROL_PAGES, PAGES, SettingsPanel, control_labels
+from src.rc_connection import scan_all_devices
+from src.version import __app_name__, __author__, __description__, __kofi__, __version__, __website__
 
 logger = logging.getLogger(__name__)
 
-# Repaint rate for the stick visualiser. The RC streams far faster than any
-# display refreshes, so samples are coalesced down to this rate.
+# Repaint rate for the drawing. The RC streams far faster than any display
+# refreshes, so samples are coalesced down to this rate.
 GUI_REFRESH_HZ = 60
 
-
-def _mono(stylesheet: str) -> str:
-    """Substitute the platform monospace family into a stylesheet template."""
-    return stylesheet.replace("__MONO_FONT__", MONO_FONT_FAMILY)
+VIGEM_URL = "https://github.com/nefarius/ViGEmBus/releases"
+ACCESSIBILITY_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 
 
-class StatusIndicator(QWidget):
-    """Small colored circle indicating connection status with pulsing animation."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(14, 14)
-        self._connected = False
-        self._connecting = False
-        self._pulse_on = True
-
-        self._pulse_timer = QTimer(self)
-        self._pulse_timer.timeout.connect(self._toggle_pulse)
-
-    def set_connected(self, connected: bool):
-        self._connected = connected
-        if connected:
-            self.set_connecting(False)
-        self.update()
-
-    def set_connecting(self, connecting: bool):
-        self._connecting = connecting
-        if connecting:
-            self._pulse_on = True
-            self._pulse_timer.start(400)
-        else:
-            self._pulse_timer.stop()
-        self.update()
-
-    def _toggle_pulse(self):
-        self._pulse_on = not self._pulse_on
-        self.update()
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._connected:
-            color = QColor(0, 200, 80)
-        elif self._connecting:
-            color = QColor(200, 150, 0) if self._pulse_on else QColor(100, 75, 0)
-        else:
-            color = QColor(200, 50, 50)
-        painter.setPen(QPen(color.darker(150), 1))
-        painter.setBrush(QBrush(color))
-        painter.drawEllipse(1, 1, 12, 12)
-        painter.end()
-
-
-class LEDIndicator(QWidget):
-    """Small LED indicator with label for button states."""
-
-    def __init__(self, label: str, color=QColor(0, 200, 80), parent=None):
-        super().__init__(parent)
-        self.setFixedSize(52, 20)
-        self._label = label
-        self._active = False
-        self._active_color = color
-        self._inactive_color = QColor(50, 50, 60)
-
-    def set_active(self, active: bool):
-        if self._active != active:
-            self._active = active
-            self.update()
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        color = self._active_color if self._active else self._inactive_color
-        painter.setPen(QPen(color.darker(130), 1))
-        painter.setBrush(QBrush(color))
-        painter.drawEllipse(2, 4, 10, 10)
-        painter.setPen(QColor(160, 160, 170) if not self._active else QColor(240, 240, 250))
-        painter.setFont(QFont(UI_FONT_FAMILY, 7, QFont.Weight.Bold))
-        painter.drawText(QRectF(14, 0, 36, 20), Qt.AlignmentFlag.AlignVCenter, self._label)
-        painter.end()
+def app_folders() -> list[str]:
+    """Where the files that ship with the app may be."""
+    if getattr(sys, 'frozen', False):
+        return [getattr(sys, '_MEIPASS', ''), os.path.dirname(sys.executable)]
+    return [os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))]
 
 
 class MainWindow(QMainWindow):
@@ -117,547 +52,373 @@ class MainWindow(QMainWindow):
     connection_changed = Signal(bool, str)
     error_received = Signal(str)
     devices_scanned = Signal(list, bool)
-    raw_packet_received = Signal(bytes)
 
-    def __init__(self):
+    settings_changed = Signal(dict)
+    guide_wanted = Signal()
+
+    def __init__(self, config: dict | None = None):
         super().__init__()
-        self.setWindowTitle(f"{__app_name__} v{__version__} — FPV Sim Controller")
-        self.setMinimumSize(750, 560)
+        self.setWindowTitle(__app_name__)
+        self.setMinimumSize(920, 620)
+        self._config = copy.deepcopy(config or DEFAULT_CONFIG)
         self._is_connected = False
+        self._connecting = self._wanted = False
+        self._port = ""
+        self._stats = ""
+        self._error = ""
+        self._gamepad = ('ready', "")
+        self._problem: str | None = None    # None | 'adb_auth' | 'driver'
         self._scan_running = False
         self._scan_again = False
+        self._pending_stick_data: dict | None = None
 
-        # Set window icon (PNG first — more reliable with Qt on Windows)
-        import os, sys
-        if getattr(sys, 'frozen', False):
-            app_dirs = [getattr(sys, '_MEIPASS', ''), os.path.dirname(sys.executable)]
-        else:
-            app_dirs = [os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))]
-        for app_dir in app_dirs:
-            found = False
-            for icon_name in ("DJI_RC_Icon_12x12.png", "icon.ico"):
-                icon_path = os.path.join(app_dir, icon_name)
-                if os.path.exists(icon_path):
-                    icon = QIcon(icon_path)
-                    if not icon.isNull():
-                        self.setWindowIcon(icon)
-                        found = True
-                        break
-            if found:
-                break
-
-        self._setup_style()
-        self._build_ui()
-        self._connect_signals()
-
-        # Newest RC sample awaiting a repaint (see _queue_stick_data)
-        self._pending_stick_data = None
-        self._render_timer = QTimer(self)
-        self._render_timer.timeout.connect(self._render_pending_stick_data)
-        self._render_timer.start(max(1, round(1000 / GUI_REFRESH_HZ)))
-
-        # Refresh timer for port list
-        self._port_timer = QTimer(self)
-        self._port_timer.timeout.connect(self._auto_refresh_ports)
-        self._port_timer.start(3000)
-        self._refresh_ports()
-
-        # Callbacks set by main.py
+        # Callbacks set by the application
         self.on_connect_clicked = None
         self.on_disconnect_clicked = None
-        self.on_settings_clicked = None
-        self.on_port_selected = None
 
-    def _setup_style(self):
-        self.setStyleSheet(_mono("""
-            QMainWindow {
-                background-color: #1a1a20;
-            }
-            QWidget {
-                color: #d0d0d8;
-            }
-            QGroupBox {
-                background-color: #22222a;
-                border: 1px solid #3a3a45;
-                border-radius: 8px;
-                margin-top: 16px;
-                padding-top: 20px;
-                font-weight: bold;
-                font-size: 11px;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 12px;
-                padding: 0 6px;
-                color: #a0a0b0;
-            }
-            QPushButton {
-                background-color: #2d5aa0;
-                border: none;
-                border-radius: 6px;
-                color: white;
-                padding: 8px 20px;
-                font-weight: bold;
-                font-size: 11px;
-                min-width: 80px;
-            }
-            QPushButton:hover {
-                background-color: #3568b8;
-            }
-            QPushButton:pressed {
-                background-color: #244a88;
-            }
-            QPushButton:disabled {
-                background-color: #3a3a45;
-                color: #666;
-            }
-            QPushButton#disconnectBtn {
-                background-color: #9a3030;
-            }
-            QPushButton#disconnectBtn:hover {
-                background-color: #b04040;
-            }
-            QPushButton#settingsBtn {
-                background-color: #404050;
-            }
-            QPushButton#settingsBtn:hover {
-                background-color: #505068;
-            }
-            QComboBox {
-                background-color: #2a2a35;
-                border: 1px solid #3a3a45;
-                border-radius: 5px;
-                padding: 5px 10px;
-                min-width: 200px;
-                font-size: 11px;
-            }
-            QComboBox::drop-down {
-                subcontrol-origin: padding;
-                subcontrol-position: center right;
-                border: none;
-                width: 22px;
-            }
-            QComboBox::down-arrow {
-                image: none;
-                width: 0;
-                height: 0;
-                border-left: 5px solid transparent;
-                border-right: 5px solid transparent;
-                border-top: 6px solid #9090a4;
-                margin-right: 8px;
-            }
-            QComboBox:hover {
-                border: 1px solid #4a4a5a;
-            }
-            QComboBox:on {
-                border: 1px solid #2d5aa0;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #2a2a35;
-                border: 1px solid #3a3a45;
-                selection-background-color: #2d5aa0;
-            }
-            QLabel#valueLabel {
-                font-family: __MONO_FONT__;
-                font-size: 12px;
-                color: #b0b0c0;
-                background-color: #22222a;
-                border: 1px solid #3a3a45;
-                border-radius: 4px;
-                padding: 4px 8px;
-            }
-            QLabel#statusLabel {
-                font-size: 12px;
-                font-weight: bold;
-            }
-            QLabel#headerLabel {
-                font-size: 16px;
-                font-weight: bold;
-                color: #e0e0e8;
-            }
-            QLabel#statsLabel {
-                font-family: __MONO_FONT__;
-                font-size: 10px;
-                color: #808090;
-            }
-            QStatusBar {
-                background-color: #18181e;
-                border-top: 1px solid #2a2a35;
-                color: #808090;
-                font-size: 10px;
-            }
-        """))
+        for path in (os.path.join(folder, name) for folder in app_folders()
+                     for name in ("DJI_RC_Icon_12x12.png", "icon.ico")):
+            if os.path.exists(path) and not QIcon(path).isNull():
+                self.setWindowIcon(QIcon(path))
+                break
 
-    def _build_ui(self):
-        central = QWidget()
-        self.setCentralWidget(central)
-        main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(16, 12, 16, 8)
-        main_layout.setSpacing(10)
+        self._build_ui()
+        self.set_theme(self._config['theme'])
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_theme_changed)
 
-        # -- Header --
-        header_layout = QHBoxLayout()
-        title = QLabel(f"{__app_name__}  v{__version__}")
-        title.setObjectName("headerLabel")
-        header_layout.addWidget(title)
-        header_layout.addStretch()
-
-        self._about_btn = QPushButton("About")
-        self._about_btn.setObjectName("settingsBtn")
-        self._about_btn.clicked.connect(self._show_about)
-        header_layout.addWidget(self._about_btn)
-
-        self._settings_btn = QPushButton("Settings")
-        self._settings_btn.setObjectName("settingsBtn")
-        self._settings_btn.clicked.connect(self._on_settings)
-        header_layout.addWidget(self._settings_btn)
-        main_layout.addLayout(header_layout)
-
-        # -- Connection Panel --
-        conn_group = QGroupBox("Connection")
-        conn_layout = QHBoxLayout(conn_group)
-        conn_layout.setSpacing(10)
-
-        self._status_indicator = StatusIndicator()
-        conn_layout.addWidget(self._status_indicator)
-
-        self._status_label = QLabel("Disconnected")
-        self._status_label.setObjectName("statusLabel")
-        self._status_label.setStyleSheet("color: #cc4444;")
-        conn_layout.addWidget(self._status_label)
-
-        conn_layout.addStretch()
-
-        conn_layout.addWidget(QLabel("Device:"))
-        self._port_combo = QComboBox()
-        self._port_combo.setMinimumWidth(280)
-        self._port_combo.addItem("Auto-detect", None)
-        conn_layout.addWidget(self._port_combo)
-
-        self._scan_btn = QPushButton("Scan")
-        self._scan_btn.setObjectName("settingsBtn")
-        self._scan_btn.setMinimumWidth(50)
-        self._scan_btn.clicked.connect(lambda: self._refresh_ports(probe_claim=True))
-        conn_layout.addWidget(self._scan_btn)
-
-        self._connect_btn = QPushButton("Connect")
-        self._connect_btn.clicked.connect(self._on_connect)
-        conn_layout.addWidget(self._connect_btn)
-
-        self._disconnect_btn = QPushButton("Disconnect")
-        self._disconnect_btn.setObjectName("disconnectBtn")
-        self._disconnect_btn.clicked.connect(self._on_disconnect)
-        self._disconnect_btn.setEnabled(False)
-        conn_layout.addWidget(self._disconnect_btn)
-
-        main_layout.addWidget(conn_group)
-
-        # -- Zadig Warning Banner (hidden by default) --
-        self._zadig_banner = QFrame()
-        self._zadig_banner.setStyleSheet(
-            "QFrame { background-color: #3d2a00; border: 1px solid #886600; "
-            "border-radius: 6px; padding: 8px; }"
-        )
-        zadig_layout = QHBoxLayout(self._zadig_banner)
-        zadig_layout.setContentsMargins(10, 6, 10, 6)
-        self._banner_reason = None
-        zadig_text = QLabel("")
-        self._banner_label = zadig_text
-        zadig_text.setStyleSheet("color: #ffcc00; font-size: 11px;")
-        zadig_text.setWordWrap(True)
-        zadig_layout.addWidget(zadig_text, stretch=1)
-        self._zadig_btn = QPushButton("How to fix")
-        self._zadig_btn.setStyleSheet(
-            "background-color: #886600; color: white; font-weight: bold; "
-            "padding: 6px 14px; border-radius: 5px;"
-        )
-        self._zadig_btn.clicked.connect(self._show_zadig_instructions)
-        zadig_layout.addWidget(self._zadig_btn)
-        self._zadig_banner.setVisible(False)
-        main_layout.addWidget(self._zadig_banner)
-
-        # -- Sticks Display --
-        sticks_group = QGroupBox("Stick Positions")
-        sticks_layout = QHBoxLayout(sticks_group)
-        sticks_layout.setSpacing(20)
-
-        # Left stick
-        left_container = QVBoxLayout()
-        self._left_stick = StickWidget("Left Stick (Throttle / Yaw)")
-        left_container.addWidget(self._left_stick)
-        sticks_layout.addLayout(left_container)
-
-        # Right stick
-        right_container = QVBoxLayout()
-        self._right_stick = StickWidget("Right Stick (Pitch / Roll)")
-        right_container.addWidget(self._right_stick)
-        sticks_layout.addLayout(right_container)
-
-        # Wheels (Camera + Scroll) — vertical bars
-        wheels_container = QVBoxLayout()
-        wheels_container.setSpacing(10)
-
-        cam_label = QLabel("Camera")
-        cam_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cam_label.setStyleSheet("font-size: 11px;")
-        wheels_container.addWidget(cam_label)
-        self._cam_bar = QProgressBar()
-        self._cam_bar.setOrientation(Qt.Orientation.Vertical)
-        self._cam_bar.setRange(-100, 100)
-        self._cam_bar.setValue(0)
-        self._cam_bar.setTextVisible(False)
-        self._cam_bar.setFixedWidth(28)
-        self._cam_bar.setStyleSheet(
-            "QProgressBar { background-color: #2a2a35; border: 1px solid #444; border-radius: 4px; }"
-            "QProgressBar::chunk { background-color: #44aaff; border-radius: 3px; }"
-        )
-        wheels_container.addWidget(self._cam_bar, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-        scroll_label = QLabel("Scroll")
-        scroll_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        scroll_label.setStyleSheet("font-size: 11px;")
-        wheels_container.addWidget(scroll_label)
-        self._scroll_bar = QProgressBar()
-        self._scroll_bar.setOrientation(Qt.Orientation.Vertical)
-        self._scroll_bar.setRange(-100, 100)
-        self._scroll_bar.setValue(0)
-        self._scroll_bar.setTextVisible(False)
-        self._scroll_bar.setFixedWidth(28)
-        self._scroll_bar.setStyleSheet(
-            "QProgressBar { background-color: #2a2a35; border: 1px solid #444; border-radius: 4px; }"
-            "QProgressBar::chunk { background-color: #ffaa44; border-radius: 3px; }"
-        )
-        wheels_container.addWidget(self._scroll_bar, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-        sticks_layout.addLayout(wheels_container)
-
-        main_layout.addWidget(sticks_group, stretch=1)
-
-        # -- Values & Buttons Panel --
-        info_group = QGroupBox("Input Values")
-        info_layout = QGridLayout(info_group)
-        info_layout.setSpacing(8)
-
-        axis_names = [
-            ("Left X:", "lx_val"), ("Left Y:", "ly_val"),
-            ("Right X:", "rx_val"), ("Right Y:", "ry_val"),
-            ("Camera:", "cam_val"), ("Scroll:", "scr_val"),
-        ]
-        self._value_labels = {}
-        for i, (name, key) in enumerate(axis_names):
-            row = i // 3
-            col = (i % 3) * 2
-            label = QLabel(name)
-            info_layout.addWidget(label, row, col)
-            val = QLabel("0")
-            val.setObjectName("valueLabel")
-            val.setMinimumWidth(80)
-            val.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._value_labels[key] = val
-            info_layout.addWidget(val, row, col + 1)
-
-        # Button LED indicators
-        info_layout.addWidget(QLabel("Buttons:"), 2, 0)
-        btn_led_layout = QHBoxLayout()
-        btn_led_layout.setSpacing(2)
-        self._led_indicators = {}
-        # Controls that actually reach the app. C1, C2 and Fn are consumed by
-        # the controller's own firmware and never reach any transport, so they
-        # are not shown — they remain mappable for controllers that do send them.
-        btn_defs = [
-            ('photo', 'PHO', QColor(60, 160, 255)),
-            ('video', 'VID', QColor(255, 80, 80)),
-            ('stick_press', 'STK', QColor(0, 200, 80)),
-            ('side_round', 'RND', QColor(0, 200, 80)),
-            ('side_arrow', 'ARW', QColor(0, 200, 80)),
-            ('hat_any', 'HAT', QColor(200, 160, 0)),
-            ('camera_up', 'CM+', QColor(100, 200, 255)),
-            ('camera_down', 'CM-', QColor(100, 200, 255)),
-            ('scroll_up', 'SC+', QColor(255, 170, 60)),
-            ('scroll_down', 'SC-', QColor(255, 170, 60)),
-        ]
-        for key, label, color in btn_defs:
-            led = LEDIndicator(label, color)
-            self._led_indicators[key] = led
-            btn_led_layout.addWidget(led)
-        btn_led_layout.addStretch()
-        info_layout.addLayout(btn_led_layout, 2, 1, 1, 5)
-
-        # Gamepad status
-        info_layout.addWidget(QLabel("Gamepad:"), 3, 0)
-        self._gamepad_label = QLabel("Not initialized")
-        self._gamepad_label.setObjectName("valueLabel")
-        self._gamepad_label.setMinimumWidth(100)
-        info_layout.addWidget(self._gamepad_label, 3, 1, 1, 2)
-
-        # Trigger values
-        info_layout.addWidget(QLabel("Triggers:"), 3, 3)
-        self._trigger_label = QLabel("LT: 0  RT: 0")
-        self._trigger_label.setObjectName("valueLabel")
-        self._trigger_label.setMinimumWidth(100)
-        info_layout.addWidget(self._trigger_label, 3, 4, 1, 2)
-
-        main_layout.addWidget(info_group)
-
-        # -- Status Bar --
-        status_bar = QStatusBar()
-        self.setStatusBar(status_bar)
-        self._statusbar_label = QLabel("Ready — Connect your DJI RC via USB-C")
-        # Long texts are cut off instead of making the window wider
-        self._statusbar_label.setSizePolicy(QSizePolicy.Policy.Ignored,
-                                            QSizePolicy.Policy.Preferred)
-        status_bar.addWidget(self._statusbar_label, stretch=1)
-
-        # Stats labels in status bar
-        self._stats_pps = QLabel("")
-        self._stats_pps.setObjectName("statsLabel")
-        status_bar.addPermanentWidget(self._stats_pps)
-
-        self._stats_model = QLabel("")
-        self._stats_model.setObjectName("statsLabel")
-        status_bar.addPermanentWidget(self._stats_model)
-
-        self._stats_elapsed = QLabel("")
-        self._stats_elapsed.setObjectName("statsLabel")
-        status_bar.addPermanentWidget(self._stats_elapsed)
-
-    def _connect_signals(self):
         self.stick_data_received.connect(self._queue_stick_data)
         self.connection_changed.connect(self._update_connection)
         self.error_received.connect(self._show_error)
         self.devices_scanned.connect(self._on_devices_scanned)
 
-    # -- Public Methods (called from main.py) --
+        self._render_timer = QTimer(self)
+        self._render_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._render_timer.timeout.connect(self._render_pending_stick_data)
+        self._render_timer.start(1000 // GUI_REFRESH_HZ)
 
-    def set_gamepad_status(self, status: str):
-        self._gamepad_label.setText(status)
+        self._scan_timer = QTimer(self)
+        self._scan_timer.timeout.connect(self._auto_refresh_ports)
+        self._scan_timer.start(3000)
+        self._refresh_ports()
 
-    def set_statusbar(self, text: str):
-        self._statusbar_label.setText(text)
-        self._statusbar_label.setToolTip("")
+    # -- Building --
+
+    def _build_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self._view = ControllerView()
+        self._view.control_clicked.connect(self._open_control)
+        self._panel = SettingsPanel(self._config)
+        self._panel.settings_changed.connect(self._settings_edited)
+        self._panel.page_changed.connect(self._page_opened)
+        self._panel.guide_wanted.connect(self.guide_wanted)
+        self._panel.about_wanted.connect(self._show_about)
+        self._panel.log_wanted.connect(self.open_log)
+        self._log = LogView()
+        self._log.detailed_changed.connect(self._set_detailed_log)
+
+        main = QWidget()
+        row = QHBoxLayout(main)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self._view, stretch=1)
+        row.addWidget(self._panel)
+        self._panel.hide()
+        self._stack = QStackedWidget()
+        self._stack.addWidget(main)
+        self._stack.addWidget(self._log)
+        layout.addWidget(self._stack, stretch=1)
+
+        bar = QWidget()
+        bar.setObjectName("bar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        bar.setFixedHeight(66)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(18, 0, 18, 0)
+        row.setSpacing(10)
+
+        self._back_btn = self._bar_button("Back", self.go_back)
+        self._profile_btn = MenuButton()
+        self._profile_btn.setToolTip("Every profile has its own settings")
+        self._profile_menu = self._profile_btn.menu_to_open
+        self._port_combo = Choice([("Find controller automatically", None)])
+        self._port_combo.setAccessibleName("Controller")
+        self._port_combo.setObjectName("pill")
+        self._port_combo.setMaximumWidth(290)
+        self._hint = label("", "soft", wrap=False)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._scan_btn = self._bar_button("Check again", lambda: self._refresh_ports(probe_claim=True))
+        self._log_btn = self._bar_button("Log", self.open_log)
+        self._settings_btn = self._bar_button("Settings", self.open_settings)
+        self._connect_btn = self._bar_button("Connect", self._on_connect)
+        self._connect_btn.setObjectName("primary")
+        self._disconnect_btn = self._bar_button("Disconnect", self._on_disconnect)
+        self._reset_btn = self._bar_button("Reset", self._panel.reset_page)
+        for widget in (self._back_btn, self._profile_btn, self._port_combo):
+            row.addWidget(widget)
+        row.addWidget(self._hint, stretch=1)
+        for widget in (self._scan_btn, self._log_btn, self._settings_btn, self._connect_btn,
+                       self._disconnect_btn, self._reset_btn):
+            row.addWidget(widget)
+        layout.addWidget(bar)
+
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.go_back)
+        for sequence, action in ((QKeySequence.StandardKey.Preferences, self.open_settings),
+                                 (QKeySequence("Ctrl+L"), self.open_log)):
+            QShortcut(QKeySequence(sequence), self, action)
+        self._show_config()
+        self._refresh()
+        self._view.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._view.setFocus()       # no button starts out highlighted
+
+    @staticmethod
+    def _bar_button(text: str, on_click) -> QPushButton:
+        button = QPushButton(text)
+        button.clicked.connect(lambda: on_click())
+        return button
+
+    # -- Theme and config --
+
+    def set_theme(self, name: str):
+        palette = theme.palette_for(name)
+        controls.set_palette(palette)
+        QApplication.instance().setStyleSheet(theme.style_sheet(palette))
+        self._view.set_palette(palette)
+
+    def _system_theme_changed(self, *_):
+        if self._config['theme'] == 'system':
+            self.set_theme('system')
+
+    def set_config(self, config: dict):
+        """Show a config that the application has just applied."""
+        changed_theme = config['theme'] != self._config['theme']
+        self._config = copy.deepcopy(config)
+        if changed_theme:
+            self.set_theme(config['theme'])
+        self._show_config()
+        self._refresh()
+
+    def _show_config(self):
+        self._view.set_labels(control_labels(self._config))
+        self._profile_btn.setText(f"Profile: {self._config['active_profile']}".replace('&', '&&'))
+        self._fill_profile_menu()
+        self._log.detailed.setChecked(self._config['detailed_log'])
+
+    def _settings_edited(self, changes: dict):
+        self.settings_changed.emit(changes)
+
+    def _set_detailed_log(self, on: bool):
+        self._panel.flush()
+        self._panel.set_config({**self._panel.config, 'detailed_log': on})
+        self.settings_changed.emit({'detailed_log': on})
+
+    def _fill_profile_menu(self):
+        self._profile_menu.clear()
+        active = self._config['active_profile']
+        for name in sorted({*self._config['profiles'], active}, key=str.lower):
+            action = QAction(name.replace('&', '&&'), self._profile_menu, checkable=True)
+            action.setChecked(name == active)
+            action.triggered.connect(lambda _=False, n=name: self._panel.switch_profile(n))
+            self._profile_menu.addAction(action)
+        self._profile_menu.addSeparator()
+        self._profile_menu.addAction("New or delete\u2026", lambda: self.open_settings('profiles'))
+
+    # -- Moving between the screens --
+
+    @property
+    def _in_settings(self) -> bool:
+        return not self._panel.isHidden() and self._stack.currentIndex() == 0
+
+    @property
+    def _in_log(self) -> bool:
+        return self._stack.currentIndex() == 1
+
+    def open_settings(self, page: str = ""):
+        self._stack.setCurrentIndex(0)
+        if self._panel.isHidden():
+            self._panel.show()
+            self._view.set_settings_mode(True)
+        self._panel.show_page(page)
+        self._page_opened(page)
+
+    def _open_control(self, control: str):
+        self.open_settings(CONTROL_PAGES[control][0])
+        self._panel.show_control(control)
+        self._view.set_selected(control)
+        self._refresh()
+
+    def _page_opened(self, page: str):
+        if not self._panel.isHidden():
+            self._view.set_selected(page if page in ('left_stick', 'right_stick') else None)
+            self._refresh()
+
+    def open_log(self):
+        self._stack.setCurrentIndex(1)
+        self._refresh()
+
+    def go_back(self):
+        """One step back: log, settings page, list of settings, main screen."""
+        if self._in_log:
+            self._stack.setCurrentIndex(0)
+        elif self._in_settings and self._panel.page:
+            self._panel.show_page("")
+            return
+        elif self._in_settings:
+            self._panel.flush()
+            self._panel.hide()
+            self._view.set_settings_mode(False)
+        self._refresh()
+
+    # -- What is shown --
+
+    def _problems(self) -> list[tuple]:
+        """Everything that is missing: (title, detail, button, callback)."""
+        found = []
+        state, detail = self._gamepad
+        if self._problem == 'driver' and not self._is_connected:
+            found.append(("Let this computer read the sticks",
+                          "The controller needs one more setup step" if sys.platform == 'win32'
+                          else "Another app is using the controller", "Show how", self._show_device_help))
+        elif self._problem == 'adb_auth':
+            found.append(("Let this computer read the buttons" if self._is_connected else
+                          "Let this computer read the controller",
+                          "Allow USB debugging on the controller's screen", "Show how",
+                          self._show_device_help))
+        if state == 'missing':
+            found.append(("Install the virtual gamepad", "ViGEmBus is missing on this PC",
+                          "Get it", self._install_vigem))
+        elif state == 'permission':
+            found.append(("Allow the virtual gamepad",
+                          "Turn on DJI RC Emulator under Accessibility", "Open",
+                          lambda: QDesktopServices.openUrl(QUrl(ACCESSIBILITY_URL))))
+        elif state == 'unavailable':
+            found.append(("The virtual gamepad did not start", detail or "The log says why",
+                          "Show log", self.open_log))
+        return found
+
+    def _refresh(self):
+        """Bring the texts and buttons in line with the state."""
+        settings, log = self._in_settings, self._in_log
+        home = not settings and not log
+        connected = self._is_connected
+        for widget, visible in (
+                (self._back_btn, not home), (self._profile_btn, home or settings),
+                (self._port_combo, home and not connected), (self._scan_btn, home and not connected),
+                (self._log_btn, home), (self._settings_btn, home),
+                (self._connect_btn, home and not connected and not self._connecting),
+                (self._disconnect_btn, home and (connected or self._connecting)),
+                (self._reset_btn, settings)):
+            widget.setVisible(visible)
+        self._disconnect_btn.setText("Disconnect" if connected else "Stop")
+        page = self._panel.page
+        self._reset_btn.setText(self._panel.reset_text())
+        self._hint.setText("Changes apply at once" if settings else
+                           "Click a control to change what it does" if home and connected else "")
+
+        screen, problems = self._view.screen, self._problems()
+        steps = {1: "One step", 2: "Two steps"}.get(len(problems), "Some steps")
+        if settings and page in PAGES:
+            stick = page.endswith('_stick')
+            screen.show_message(PAGES[page][0], "Move it to see the curve respond" if stick else PAGES[page][1],
+                                bars=connected and page in ('layout', 'triggers', 'buttons'))
+        elif settings:
+            screen.show_message("Settings", f"Profile: {self._config['active_profile']}")
+        elif connected and self._gamepad[0] == 'ready':
+            screen.show_message(
+                "Ready to play", "Games see an Xbox controller", self._stats, bars=True,
+                problems=tuple(problems))
+        elif connected:
+            screen.show_message(f"Connected. {steps} left", "Games cannot see the controller yet.",
+                                problems=tuple(problems))
+        elif self._problem:
+            screen.show_message(f"Your controller is here. {steps} left",
+                                "Games cannot see it yet.", problems=tuple(problems))
+        elif self._connecting:
+            screen.show_message("Looking for your controller",
+                                "Turn it on and plug the USB-C cable into its bottom port.",
+                                self._error, problems=tuple(problems))
+        else:
+            screen.show_message("Not connected", "Plug the controller in with USB-C and press Connect.",
+                                self._error, problems=tuple(problems))
+
+    # -- Called by the application --
+
+    def set_gamepad_state(self, state: str, detail: str = ""):
+        """state: ready | missing (driver) | permission (macOS) | unavailable."""
+        self._gamepad = (state, detail)
+        self._refresh()
 
     def set_connecting(self, connecting: bool):
-        """Show pulsing amber indicator while connecting."""
-        self._status_indicator.set_connecting(connecting)
+        self._connecting = self._wanted = connecting
+        self._error = ""
+        self._refresh()
 
     def update_stats(self, pps: float, model: str, elapsed: float):
-        """Update stats bar with connection statistics."""
-        self._stats_pps.setText(f"{pps:.0f} pkt/s")
-        self._stats_model.setText(model)
-        mins = int(elapsed) // 60
-        secs = int(elapsed) % 60
-        self._stats_elapsed.setText(f"{mins:02d}:{secs:02d}")
-
-    def update_deadzones(self, config: dict):
-        """Update deadzone display on stick widgets from config."""
-        axes_cfg = config.get('axes', {})
-        left_dz = max(
-            axes_cfg.get('left_h', {}).get('deadzone', 0.02),
-            axes_cfg.get('left_v', {}).get('deadzone', 0.02),
-        )
-        right_dz = max(
-            axes_cfg.get('right_h', {}).get('deadzone', 0.02),
-            axes_cfg.get('right_v', {}).get('deadzone', 0.02),
-        )
-        self._left_stick.set_deadzone(left_dz)
-        self._right_stick.set_deadzone(right_dz)
+        """Show the connection in one line, once a second."""
+        transport = self._port.partition(':')[0]
+        seconds = int(elapsed)
+        clock = f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}" if seconds >= 3600 \
+            else f"{seconds // 60}:{seconds % 60:02d}"
+        self._stats = " \u00b7 ".join(filter(None, (model, transport, f"{pps:.0f} packets/s", clock)))
+        if self._is_connected and self._view.screen.bars.isVisibleTo(self) and not self._in_settings:
+            self._view.screen.detail.setText(self._stats)
+            self._view.screen.detail.setVisible(True)
 
     # -- Slots --
 
     @Slot(dict)
     def _queue_stick_data(self, data: dict):
-        """
-        Store the newest RC sample without touching any widget.
-
-        The RC pushes ~300 packets/s. Repainting on every one saturates the GUI
-        thread and makes the visualiser lag behind the sticks, so rendering is
-        driven by _render_timer at GUI_REFRESH_HZ instead.
-        """
-        # A sample can still be queued when the connection has already ended
-        if self._is_connected:
+        if self._is_connected:      # a late sample would move the sticks again
             self._pending_stick_data = data
 
+    @Slot()
     def _render_pending_stick_data(self):
-        """Render the newest sample, if one arrived since the last repaint."""
-        data = self._pending_stick_data
-        if data is None:
-            return
-        self._pending_stick_data = None
-        self._update_sticks(data)
+        data, self._pending_stick_data = self._pending_stick_data, None
+        if data is not None and not self.isMinimized():
+            self._show_sample(data)
 
-    def _update_sticks(self, data: dict):
-        """Update stick visualizers and value labels from processed data."""
-        lx = data.get('gamepad_left_x', 0) / 32767.0
-        ly = data.get('gamepad_left_y', 0) / 32767.0
-        rx = data.get('gamepad_right_x', 0) / 32767.0
-        ry = data.get('gamepad_right_y', 0) / 32767.0
-        cam = data.get('camera', 0.0)
-
-        self._left_stick.set_position(lx, ly)
-        self._right_stick.set_position(rx, ry)
-
-        self._value_labels['lx_val'].setText(f"{data.get('gamepad_left_x', 0):+6d}")
-        self._value_labels['ly_val'].setText(f"{data.get('gamepad_left_y', 0):+6d}")
-        self._value_labels['rx_val'].setText(f"{data.get('gamepad_right_x', 0):+6d}")
-        self._value_labels['ry_val'].setText(f"{data.get('gamepad_right_y', 0):+6d}")
-        self._value_labels['cam_val'].setText(f"{cam:+.2f}")
-
-        scr = data.get('scroll', 0.0)
-        self._value_labels['scr_val'].setText(f"{scr:+.2f}")
-
-        # Update wheel bars
-        self._cam_bar.setValue(int(cam * 100))
-        self._scroll_bar.setValue(int(scr * 100))
-
-        # Button LED indicators. 'hat_any' is a roll-up of the four directions.
-        hat_any = any(data.get(k, False) for k in
-                      ('hat_up', 'hat_down', 'hat_left', 'hat_right'))
-        for key, led in self._led_indicators.items():
-            if key == 'hat_any':
-                led.set_active(hat_any)
-            else:
-                led.set_active(bool(data.get(key, False)))
-
-        # Trigger values
-        lt = data.get('left_trigger', 0)
-        rt = data.get('right_trigger', 0)
-        self._trigger_label.setText(f"LT: {lt:3d}  RT: {rt:3d}")
+    def _show_sample(self, data: dict):
+        self._view.show_sample(data)
+        self._panel.show_sample(data)
+        mapping = self._config['button_mapping']
+        pressed = [f"{name}: {mapping.get(source) or 'nothing'}"
+                   for source, name in BUTTON_NAMES.items() if data.get(source)]
+        for key, name in (('left_trigger', "LT"), ('right_trigger', "RT")):
+            if data.get(key):
+                pressed.append(f"{name} {data[key] / 255:.0%}")
+        text = " \u00b7 ".join(pressed)
+        if self._view.screen.pressed.text() != text:
+            self._view.screen.pressed.setText(text)
 
     @Slot(bool, str)
     def _update_connection(self, connected: bool, port: str):
+        # After a lost link the app keeps trying, until the user stops it
+        self._connecting = self._wanted and not connected
         self._is_connected = connected
-        self._status_indicator.set_connected(connected)
-        if connected:
-            if self._banner_reason != 'adb_auth':
-                self._zadig_banner.setVisible(False)
-            self._status_label.setText("Connected")   # the status bar names the device
-            self._status_label.setStyleSheet("color: #44cc44;")
-            self._connect_btn.setEnabled(False)
-            self._disconnect_btn.setEnabled(True)
-            self._port_combo.setEnabled(False)
-            self.set_statusbar(f"Connected to {port} — Move sticks to verify")
-        else:
-            self._status_label.setText("Disconnected")
-            self._status_label.setStyleSheet("color: #cc4444;")
-            self._connect_btn.setEnabled(True)
-            self._disconnect_btn.setEnabled(False)
-            self._port_combo.setEnabled(True)
-            self.set_statusbar("Disconnected — Connect your DJI RC via USB-C")
-            self._stats_pps.setText("")
-            self._stats_model.setText("")
-            self._stats_elapsed.setText("")
+        self._port = port
+        self._error = ""
+        self._stats = ""
+        self._view.set_live(connected)
+        if not connected:
             # Centre the display and drop a sample that was not drawn yet
             self._pending_stick_data = None
-            self._update_sticks({})
+            self._show_sample({})
+        self._refresh()
 
     @Slot(str)
     def _show_error(self, message: str):
-        # Some messages are whole instructions. The bar has room for one line.
-        self._statusbar_label.setText(f"Error: {message.strip().splitlines()[0]}"
-                                      if message.strip() else "Error")
-        self._statusbar_label.setToolTip(message)
+        # Some messages are whole instructions. The screen has room for one line.
+        self._error = message.strip().splitlines()[0] if message.strip() else ""
+        self._view.screen.detail.setToolTip(message)
+        if not self._is_connected:
+            self._refresh()
 
-    # -- Internal --
+    # -- Looking for devices --
 
     def _auto_refresh_ports(self):
         """
@@ -712,195 +473,144 @@ class MainWindow(QMainWindow):
             self._show_devices(devices)
 
     def _show_devices(self, devices: list):
-        """Fill the dropdown and choose the warning banner."""
+        """Fill the dropdown and note what keeps a device from working."""
         current = self._port_combo.currentData()
         self._port_combo.blockSignals(True)
         self._port_combo.clear()
-        self._port_combo.addItem("Auto-detect", None)
-
-        has_zadig_device = False
-        needs_adb_auth = False
-
+        self._port_combo.addItem("Find controller automatically", None)
+        needs_driver = needs_adb_auth = False
         for dev in devices:
+            serial = f" S/N:{dev['serial_short']}" if dev.get('serial_short') else ""
             if dev['type'] == 'adb':
-                sn = dev.get('serial_short', '')
-                sn_part = f" S/N:{sn}" if sn else ""
-                if dev.get('needs_auth'):
-                    needs_adb_auth = True
-                    display = f"\u26A0 {dev['description']}{sn_part}"
-                    data = {"type": "adb_unauthorized", "serial": dev['serial']}
-                else:
-                    display = f"\u2713 {dev['description']}{sn_part}"
-                    data = {"type": "adb", "serial": dev['serial']}
-                self._port_combo.addItem(display, data)
+                needs_adb_auth = needs_adb_auth or bool(dev.get('needs_auth'))
+                kind = "adb_unauthorized" if dev.get('needs_auth') else "adb"
+                self._port_combo.addItem(f"{dev['description']}{serial}",
+                                         {"type": kind, "serial": dev['serial']})
             elif dev['type'] == 'serial':
-                display = f"{dev['device']} \u2014 {dev['description']}"
-                data = {"type": "serial", "port": dev['device']}
-                self._port_combo.addItem(display, data)
+                self._port_combo.addItem(f"{dev['device']} \u2014 {dev['description']}",
+                                         {"type": "serial", "port": dev['device']})
+            elif dev['type'] == 'usb' and dev.get('needs_zadig'):
+                needs_driver = True
+                self._port_combo.addItem(f"{dev['description']} (USB, needs setup)",
+                                         {"type": "usb_zadig", "pid": dev['pid']})
             elif dev['type'] == 'usb':
-                if dev.get('needs_zadig'):
-                    label = "needs WinUSB driver" if sys.platform == 'win32' else "can't claim interface"
-                    display = f"\u26A0 {dev['description']} (USB \u2014 {label})"
-                    data = {"type": "usb_zadig", "pid": dev['pid']}
-                    has_zadig_device = True
-                else:
-                    sn = dev.get('serial_short', '')
-                    sn_part = f" S/N:{sn}" if sn else ""
-                    display = f"\u2713 {dev['description']} (USB{sn_part})"
-                    data = {"type": "usb", "pid": dev['pid']}
-                self._port_combo.addItem(display, data)
-
-        # Warning banner. Authorising ADB matters even while connected, because
-        # without it some controllers are stuck on the 1 Hz DUML register.
-        if needs_adb_auth:
-            self._banner_reason = 'adb_auth'
-            self._banner_label.setText(
-                "Controller found over USB but USB debugging is not authorised — "
-                "sticks may update only about once a second until you allow it."
-            )
-            self._zadig_banner.setVisible(True)
-        elif has_zadig_device and not self._is_connected:
-            self._banner_reason = 'driver'
-            self._banner_label.setText(
-                "DJI RC detected via USB but needs WinUSB driver."
-                if sys.platform == 'win32' else
-                "DJI RC detected via USB but the DUML interface can't be claimed."
-            )
-            self._zadig_banner.setVisible(True)
-        else:
-            self._banner_reason = None
-            self._zadig_banner.setVisible(False)
-
-        # Restore selection
-        if current:
-            for i in range(self._port_combo.count()):
-                item_data = self._port_combo.itemData(i)
-                if item_data == current:
-                    self._port_combo.setCurrentIndex(i)
-                    break
+                self._port_combo.addItem(f"{dev['description']} (USB{serial})",
+                                         {"type": "usb", "pid": dev['pid']})
+        for i in range(self._port_combo.count()):
+            if current and self._port_combo.itemData(i) == current:
+                self._port_combo.setCurrentIndex(i)
+                break
         self._port_combo.blockSignals(False)
 
-    def _show_zadig_instructions(self):
-        """Show instructions for whatever the banner is currently reporting."""
-        if self._banner_reason == 'adb_auth':
-            from src.adb_transport import UNAUTHORIZED_HELP
-            msg = QMessageBox(self)
-            msg.setIcon(QMessageBox.Icon.Warning)
-            msg.setWindowTitle("Authorise USB debugging")
-            msg.setText("The controller has not authorised this computer.")
-            msg.setInformativeText(UNAUTHORIZED_HELP)
-            msg.setStandardButtons(QMessageBox.StandardButton.Ok)
-            msg.exec()
-            return
+        # Authorising ADB matters even while connected: some controllers send
+        # their buttons and real-time sticks only that way.
+        problem = ('adb_auth' if needs_adb_auth else
+                   'driver' if needs_driver and not self._is_connected else None)
+        if problem != self._problem:
+            self._problem = problem
+            self._refresh()
 
-        msg = QMessageBox(self)
-        msg.setIcon(QMessageBox.Icon.Information)
-        if sys.platform == 'win32':
-            msg.setWindowTitle("WinUSB Driver Setup \u2014 Zadig")
-            msg.setText(
-                "Your DJI RC is detected but needs the WinUSB driver to communicate.\n"
-                "This is a one-time setup step."
-            )
-            msg.setInformativeText(
-                "Steps:\n\n"
-                "1. Download Zadig from: https://zadig.akeo.ie/\n\n"
-                "2. Run Zadig as Administrator\n\n"
-                "3. Menu: Options \u2192 List All Devices\n\n"
-                "4. In the dropdown, select:\n"
-                "   'BULK Interface (Interface 1)' or '1023_MI01'\n"
-                "   (Make sure it says Interface 1, NOT Interface 0 or 2)\n\n"
-                "5. Set the target driver (right side) to 'WinUSB'\n\n"
-                "6. Click 'Replace Driver' and wait for it to finish\n\n"
-                "7. Unplug and replug the RC\n\n"
-                "8. Click 'Scan' in this app to re-detect the device"
-            )
+    # -- Help --
+
+    def _message(self, title: str, text: str, detail: str, icon=QMessageBox.Icon.Information):
+        box = QMessageBox(self)
+        box.setIcon(icon)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setInformativeText(detail)
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        box.exec()
+
+    def _show_device_help(self):
+        """Explain what the reported problem needs."""
+        if self._problem == 'adb_auth':
+            self._message("Allow USB debugging", "The controller has not authorised this computer.",
+                          UNAUTHORIZED_HELP)
+        elif sys.platform == 'win32':
+            with_screen = (
+                "The easy way, for a controller with a screen (DJI RC, RC 2, RC Pro):\n"
+                + ("" if is_adb_available() else
+                   f"\u2022 Install Google's platform tools. In a terminal: {adb_install_hint()}\n"
+                   "\u2022 Restart this app\n")
+                + "\u2022 On the controller: Settings \u2192 About, tap the build number until developer "
+                "mode turns on, then turn on USB debugging\n"
+                "\u2022 Plug the cable in again and tap Allow\n\n")
+            self._message(
+                "Set up the controller", "Windows does not let the app read the controller yet.",
+                with_screen +
+                "The other way, for every controller, is the WinUSB driver:\n"
+                "\u2022 Get Zadig from https://zadig.akeo.ie and start it as administrator\n"
+                "\u2022 Options \u2192 List All Devices\n"
+                "\u2022 Choose \u201cBULK Interface (Interface 1)\u201d, not Interface 0 or 2\n"
+                "\u2022 Choose WinUSB on the right and click Replace Driver\n"
+                "\u2022 Plug the controller in again and click Check again")
         elif sys.platform == 'darwin':
-            msg.setWindowTitle("USB Interface Busy")
-            msg.setText(
-                "Your DJI RC is detected but the DUML interface can't be claimed.\n"
-                "macOS needs no driver install \u2014 something else is holding it."
-            )
-            msg.setInformativeText(
-                "Try, in order:\n\n"
-                "1. Quit DJI Assistant 2, DJI Virtual Flight and Android File Transfer\n\n"
-                "2. Stop any ADB server:  adb kill-server\n\n"
-                "3. Unplug and replug the USB-C cable (bottom port on the RC)\n\n"
-                "4. On the RC screen, accept the USB connection prompt if one appears\n\n"
-                "5. Click 'Scan' in this app to re-detect the device\n\n"
-                "6. If it still fails, launch the app from Terminal with sudo to "
-                "confirm it is a permissions problem"
-            )
+            self._message(
+                "The controller is busy", "Another app is using the controller.",
+                "Try in this order:\n"
+                "1. Quit DJI Assistant 2, DJI Virtual Flight and Android File Transfer\n"
+                "2. Run in Terminal: adb kill-server\n"
+                "3. Plug the USB-C cable into the bottom port of the controller again\n"
+                "4. Accept the USB prompt on the controller, if there is one\n"
+                "5. Click Check again")
         else:
-            msg.setWindowTitle("USB Permissions")
-            msg.setText(
-                "Your DJI RC is detected but the DUML interface can't be claimed."
-            )
-            msg.setInformativeText(
-                "Add a udev rule so your user can access the device:\n\n"
+            self._message(
+                "USB permissions", "This user may not open the controller.",
+                "Add a udev rule in /etc/udev/rules.d/99-dji.rules:\n\n"
                 '  SUBSYSTEM=="usb", ATTR{idVendor}=="2ca3", MODE="0666"\n\n'
-                "Save it as /etc/udev/rules.d/99-dji.rules, then run:\n"
-                "  sudo udevadm control --reload-rules && sudo udevadm trigger\n\n"
-                "Replug the RC and click 'Scan'."
-            )
-        msg.setStandardButtons(QMessageBox.StandardButton.Ok)
-        msg.exec()
+                "Then run:\n  sudo udevadm control --reload-rules && sudo udevadm trigger\n\n"
+                "Plug the controller in again and click Check again.")
+
+    def _install_vigem(self):
+        """Start the bundled driver installer, or open its page."""
+        for folder in app_folders():
+            installer = os.path.join(folder, "ViGEmBus_Setup_x64.msi")
+            if os.path.exists(installer):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(installer))
+                break
+        else:
+            QDesktopServices.openUrl(QUrl(VIGEM_URL))
+        self._message("Install ViGEmBus", "Restart the app when the driver is installed.",
+                      f"ViGEmBus makes the Xbox controller that games see. Its page:\n{VIGEM_URL}")
+
+    def _show_about(self):
+        self._message(
+            f"About {__app_name__}", f"{__app_name__} {__version__}",
+            f"{__description__}\n\nAuthor: {__author__}\n{__website__}\nSupport: {__kofi__}\n\n"
+            "Protocol based on DJI_RC-N1_SIMULATOR_FLY_DCL by Ivan Yakymenko.\n"
+            + ("Virtual gamepad: ViGEm and vgamepad." if sys.platform == 'win32'
+               else "Virtual gamepad: macOS CoreHID."))
+
+    # -- Connecting --
 
     def _on_connect(self):
         device_info = self._port_combo.currentData()  # None or dict
-        if isinstance(device_info, dict) and device_info.get('type') in (
-                'usb_zadig', 'adb_unauthorized'):
-            self._show_zadig_instructions()
-            return
-        if self.on_connect_clicked:
+        if isinstance(device_info, dict) and device_info.get('type') in ('usb_zadig', 'adb_unauthorized'):
+            self._problem = 'driver' if device_info['type'] == 'usb_zadig' else 'adb_auth'
+            self._show_device_help()
+        elif self.on_connect_clicked:
             self.on_connect_clicked(device_info)
 
     def _on_disconnect(self):
+        self._wanted = False
         if self.on_disconnect_clicked:
             self.on_disconnect_clicked()
+        self.set_connecting(False)
 
-    def _on_settings(self):
-        if self.on_settings_clicked:
-            self.on_settings_clicked()
-
-    def _show_about(self):
-        msg = QMessageBox(self)
-        msg.setWindowTitle(f"About {__app_name__}")
-        msg.setWindowIcon(self.windowIcon())
-        msg.setIcon(QMessageBox.Icon.Information)
-        msg.setText(
-            f"<h2>{__app_name__}</h2>"
-            f"<p>Version {__version__}</p>"
-        )
-        msg.setInformativeText(
-            f"{__description__}\n\n"
-            f"Author: {__author__}\n"
-            f"Website: {__website__}\n"
-            f"Support: {__kofi__}\n\n"
-            "Protocol based on DJI_RC-N1_SIMULATOR_FLY_DCL by Ivan Yakymenko.\n"
-            + ("Virtual gamepad via ViGEm and vgamepad." if sys.platform == 'win32'
-               else "Virtual gamepad via IOHIDUserDevice (IOKit).")
-        )
-        msg.setStandardButtons(QMessageBox.StandardButton.Ok)
-        msg.exec()
+    # -- Window --
 
     def closeEvent(self, event):
-        """Save window geometry on close."""
+        self._panel.flush()
         event.accept()
 
     def get_window_geometry(self) -> dict:
         geo = self.geometry()
-        return {
-            'x': geo.x(),
-            'y': geo.y(),
-            'width': geo.width(),
-            'height': geo.height(),
-        }
+        return {'x': geo.x(), 'y': geo.y(), 'width': geo.width(), 'height': geo.height()}
 
     def restore_window_geometry(self, config: dict):
-        w = config.get('width', 780)
-        h = config.get('height', 580)
-        x = config.get('x')
-        y = config.get('y')
-        self.resize(w, h)
-        if x is not None and y is not None:
+        self.resize(config.get('width', 1040), config.get('height', 740))
+        x, y = config.get('x'), config.get('y')
+        # The screen it was on may be gone
+        if x is not None and y is not None and any(
+                screen.availableGeometry().contains(x + 60, y + 10) for screen in QGuiApplication.screens()):
             self.move(x, y)

@@ -35,11 +35,11 @@ piggyback on.
 ## What works without it
 
 Everything except the gamepad output. The RC connects, sticks and buttons stream
-in real time over ADB, the visualiser tracks, and expo, rates, deadzones, axis
+in real time over ADB, the live view tracks, and expo, rates, deadzones, axis
 mapping, button mapping and profiles all apply. The app is a complete RC monitor
 and tuning tool; it just cannot hand a controller to other applications.
 
-The status line says `Unavailable — visualiser only` in that state.
+The app says "The virtual gamepad did not start" in that state.
 
 ## Signing setup
 

@@ -1,4 +1,5 @@
 """The application and its main window, without a controller or a driver."""
+import logging
 import os
 import tempfile
 import threading
@@ -8,10 +9,12 @@ from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import main  # noqa: E402
-from src import gamepad, usb_transport  # noqa: E402
+from src import app_log, gamepad, usb_transport  # noqa: E402
 from src.adb_transport import UNAUTHORIZED_HELP  # noqa: E402
 from src.config_manager import ConfigManager  # noqa: E402
 from src.gui import main_window  # noqa: E402
@@ -95,22 +98,114 @@ class Window(unittest.TestCase):
         window._update_connection(True, 'COM9')
         window._queue_stick_data(sample)
         window._render_pending_stick_data()
-        self.assertEqual(window._value_labels['ly_val'].text().strip(), '+32767')
+        self.assertEqual(window._view.screen.bars.values['gamepad_left_y'], 1.0)
+        self.assertEqual(window._view._sample['stick_input']['left_v'], 1.0)
+        self.assertEqual(window._view.screen.pressed.text(), 'Photo button: A')
         window._queue_stick_data(sample)
         window._update_connection(False, '')
         window._queue_stick_data(sample)        # was still in the event queue
         window._render_pending_stick_data()
-        self.assertEqual(window._value_labels['ly_val'].text().strip(), '+0')
-        self.assertFalse(window._led_indicators['photo']._active)
+        self.assertEqual(set(window._view.screen.bars.values.values()), {0.0})
+        self.assertFalse(window._view._sample)
+        self.assertEqual(window._view.screen.pressed.text(), '')
 
     def test_long_message_does_not_change_the_layout(self):
         window = self.window()
+        window.set_connecting(True)
         self.app.processEvents()
-        before = window.minimumSizeHint(), window.statusBar().height()
+        before = window.minimumSizeHint(), window._view.screen.geometry()
         window._show_error(UNAUTHORIZED_HELP)
         self.app.processEvents()
-        self.assertEqual((window.minimumSizeHint(), window.statusBar().height()), before)
-        self.assertEqual(window._statusbar_label.toolTip(), UNAUTHORIZED_HELP)
+        self.assertEqual((window.minimumSizeHint(), window._view.screen.geometry()), before)
+        self.assertEqual(window._view.screen.detail.text(), UNAUTHORIZED_HELP.splitlines()[0])
+        self.assertEqual(window._view.screen.detail.toolTip(), UNAUTHORIZED_HELP)
+
+    def test_says_what_is_missing(self):
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        rows = lambda: [row.title.text() for row in window._view.screen.rows]  # noqa: E731
+        window.set_gamepad_state('missing')
+        window._show_devices([{'type': 'usb', 'description': 'DJI RC', 'pid': 0x1023,
+                               'needs_zadig': True}])
+        self.assertEqual(rows(), ['Let this computer read the sticks', 'Install the virtual gamepad'])
+        window._update_connection(True, 'USB:DJI RC')
+        self.assertEqual(rows(), ['Install the virtual gamepad'])
+        window.set_gamepad_state('ready')
+        self.assertEqual(rows(), [])
+        self.assertEqual(window._view.screen.title.text(), 'Ready to play')
+
+    def test_buttons_follow_the_connection(self):
+        window = self.window()
+        shown = lambda: [b.text() for b in (window._connect_btn, window._disconnect_btn)  # noqa: E731
+                         if b.isVisible()]
+        self.assertEqual(shown(), ['Connect'])
+        window.set_connecting(True)
+        self.assertEqual(shown(), ['Stop'])
+        window._update_connection(True, 'COM9')
+        self.assertEqual(shown(), ['Disconnect'])
+        window._update_connection(False, '')    # cable pulled: the app keeps trying
+        self.assertEqual(shown(), ['Stop'])
+        window._update_connection(True, 'COM9')
+        window._disconnect_btn.click()
+        window._update_connection(False, '')    # comes late from the other thread
+        self.assertEqual(shown(), ['Connect'])
+
+    def test_click_on_a_control_opens_its_settings(self):
+        window = self.window()
+        for control, (page, _) in main_window.CONTROL_PAGES.items():
+            QTest.mouseClick(window._view, Qt.MouseButton.LeftButton,
+                             pos=window._view.control_rect(control).center().toPoint())
+            self.assertEqual((window._panel.page, window._view._selected), (page, control))
+        window.activateWindow()
+        self.wait_for(window.isActiveWindow)
+        QTest.keyClick(window._panel.fields['photo'], Qt.Key.Key_Escape)
+        self.assertEqual(window._panel.page, '')
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        self.assertTrue(window._panel.isHidden())
+
+    def test_log_shows_messages_and_hides_the_rest(self):
+        window = self.window()
+        log = logging.getLogger('test')
+        log.addHandler(app_log.memory_log)
+        self.addCleanup(log.removeHandler, app_log.memory_log)
+        log.warning('first <b>\nsecond line')
+        window.open_log()
+        self.assertIn('first <b>\nsecond line', window._log.text.toPlainText())
+        log.error('later')
+        self.wait_for(lambda: 'later' in window._log.text.toPlainText())
+        window._log.level.setCurrentIndex(1)
+        log.setLevel(logging.INFO)
+        log.info('quiet')
+        window._log._append_new()
+        self.assertNotIn('quiet', window._log.text.toPlainText())
+        window._log._clear()
+        window._log.level.setCurrentIndex(0)
+        self.assertNotIn('later', window._log.text.toPlainText())
+
+    def test_settings_reach_every_part(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(main, 'ConfigManager',
+                                  lambda: ConfigManager(os.path.join(folder, 'c.json'))):
+            app = main.Application()
+        app.config_mgr.save = mock.Mock()
+        window = app.window = self.window()
+        window.settings_changed.connect(app._apply_settings)
+        window.open_settings('left_stick')
+        window._panel.fields['expo'].slider.setValue(40)
+        window.open_settings('buttons')
+        choice = window._panel.fields['video']
+        choice.setCurrentIndex(choice.findData('RS'))
+        window._panel.flush()
+        self.assertEqual(app.input_proc.expo['left_v'], 0.4)
+        self.assertEqual(app.gamepad.button_map['video'], 'RS')
+        self.assertEqual(window._view._labels['video'], 'RS')
+        window._panel.switch_profile('Race')
+        window.open_settings('left_stick')
+        window._panel.fields['expo'].slider.setValue(90)
+        window._panel.switch_profile('default')
+        self.assertEqual(app.input_proc.expo['left_v'], 0.4)
+        self.assertEqual(app.config['profiles']['Race']['axes']['left_v']['expo'], 0.9)
+        self.assertEqual(window._profile_btn.text(), 'Profile: default')
 
 
 @unittest.skipUnless(usb_transport.PYUSB_AVAILABLE, 'needs pyusb and libusb')
