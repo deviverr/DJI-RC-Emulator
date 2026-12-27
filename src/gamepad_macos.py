@@ -313,6 +313,34 @@ class MacVirtualGamepad:
 
 # --- Permission from the user -------------------------------------------------
 
+def stay_awake() -> int:
+    """
+    Tell macOS that this process does time-critical work until it ends.
+
+    Info.plist switches App Nap off, but after the display had slept macOS still
+    ran the app at the lowest priority until its window came to the front. The
+    Mac itself may sleep as usual. Returns the activity object, 0 on failure.
+    """
+    ctypes.CDLL(ctypes.util.find_library("Foundation"))
+    objc = ctypes.CDLL(ctypes.util.find_library("objc"))
+    objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+    objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+    def send(target, selector: bytes, *args, types=()):
+        call = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, *types)(
+            ("objc_msgSend", objc))
+        return call(target, objc.sel_registerName(selector), *args)
+
+    user_initiated_allowing_sleep, latency_critical = 0x00EFFFFF, 0xFF00000000
+    reason = send(objc.objc_getClass(b"NSString"), b"stringWithUTF8String:",
+                  b"Feeding the virtual gamepad", types=[ctypes.c_char_p])
+    info = send(objc.objc_getClass(b"NSProcessInfo"), b"processInfo")
+    activity = send(info, b"beginActivityWithOptions:reason:",
+                    user_initiated_allowing_sleep | latency_critical, reason,
+                    types=[ctypes.c_uint64, ctypes.c_void_p])
+    return send(activity, b"retain") or 0 if activity else 0
+
+
 def input_control_allowed() -> bool:
     """
     Whether the user lets this app control the Mac (Privacy -> Accessibility).

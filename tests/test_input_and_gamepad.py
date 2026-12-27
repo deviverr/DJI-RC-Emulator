@@ -152,6 +152,13 @@ class BridgeStart(unittest.TestCase):
             self.start('exec sleep 20')
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'macOS only')
+class Awake(unittest.TestCase):
+    def test_macos_accepts_the_activity(self):
+        from src.gamepad_macos import stay_awake
+        self.assertTrue(stay_awake())
+
+
 class HidReport(unittest.TestCase):
     def test_descriptor_describes_the_report(self):
         """Report Size x Report Count over all inputs must equal the packed size."""
