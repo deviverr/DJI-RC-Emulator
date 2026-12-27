@@ -1,5 +1,6 @@
 """From raw stick values to what the virtual gamepad is told."""
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -156,14 +157,14 @@ class HidReport(unittest.TestCase):
         """Report Size x Report Count over all inputs must equal the packed size."""
         data, i, size, count, bits = gamepad_macos.REPORT_DESCRIPTOR, 0, 0, 0, 0
         while i < len(data):
-            prefix, length = data[i], data[i] & 3
+            prefix, length = data[i], (0, 1, 2, 4)[data[i] & 3]
             value = int.from_bytes(data[i + 1:i + 1 + length], 'little')
             size = value if prefix == 0x75 else size
             count = value if prefix == 0x95 else count
             bits += size * count if prefix == 0x81 else 0
             i += 1 + length
         self.assertEqual(1 + bits // 8, gamepad_macos.REPORT_SIZE)
-        self.assertEqual(gamepad_macos.REPORT_SIZE, 13)
+        self.assertEqual(gamepad_macos.REPORT_SIZE, 17)
 
     def test_bridge_gets_clamped_reports_without_repeats(self):
         bridge = gamepad_macos.BridgeGamepad('bridge')
@@ -172,8 +173,33 @@ class HidReport(unittest.TestCase):
         for _ in range(2):
             bridge.send(40000, -40000, 1, -1, 300, -5, 0b101)
         bridge._proc.stdin.write.assert_called_once()
-        self.assertEqual(struct.unpack('<BhhhhBBH', bridge._proc.stdin.write.call_args.args[0]),
-                         (1, 32767, -32768, 1, -1, 255, 0, 5))
+        self.assertEqual(struct.unpack('<BHHHHHHBHB', bridge._proc.stdin.write.call_args.args[0]),
+                         (1, 65535, 0, 32769, 32767, 1023, 0, 0, 5, 0))
+
+    def test_dpad_becomes_the_hat(self):
+        def hat(*names):
+            mask = sum(1 << gamepad_macos.BUTTON_BITS[n] for n in names)
+            fields = struct.unpack('<BHHHHHHBHB', gamepad_macos.pack_report(0, 0, 0, 0, 0, 0, mask))
+            return fields[7], fields[8]
+        self.assertEqual(hat(), (0, 0))
+        self.assertEqual(hat('DPad Up'), (1, 0))
+        self.assertEqual(hat('DPad Right', 'DPad Down'), (4, 0))
+        self.assertEqual(hat('DPad Left', 'A'), (7, 1))
+        self.assertEqual(hat('DPad Left', 'DPad Right', 'RS'), (0, 1 << 14))
+
+    def test_bridge_and_app_agree(self):
+        """The bridge has its own copy of the descriptor and the report size."""
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            'xcode', 'DJIRCBridge', 'Bridge.swift')
+        with open(path, encoding='utf-8') as f:
+            source = f.read()
+        table = source.split('let reportDescriptor: [UInt8] = [')[1].split('\n]')[0]
+        code = ' '.join(line.split('//')[0] for line in table.splitlines())
+        self.assertEqual(bytes(int(x, 16) for x in re.findall(r'0x[0-9A-F]{2}', code)),
+                         gamepad_macos.REPORT_DESCRIPTOR)
+        self.assertIn(f'let reportSize = {gamepad_macos.REPORT_SIZE}\n', source)
+        self.assertIn(f'vendorID: 0x{gamepad_macos.VENDOR_ID:04X}', source)
+        self.assertIn(f'productID: 0x{gamepad_macos.PRODUCT_ID:04X}', source)
 
 
 if __name__ == '__main__':

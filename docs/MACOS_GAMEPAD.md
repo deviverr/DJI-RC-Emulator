@@ -110,7 +110,7 @@ So the entitled part is split out. `xcode/DJIRCBridge.xcodeproj` builds
 virtual gamepad and does nothing else. Xcode manages its signing and
 provisioning normally.
 
-    Python app  --13-byte HID reports on stdin-->  DJI RC Bridge.app  -->  macOS
+    Python app  --17-byte HID reports on stdin-->  DJI RC Bridge.app  -->  macOS
 
 The bridge uses `CoreHID.HIDVirtualDevice` (macOS 15+). The main app still tries
 to create the device directly first and only falls back to the bridge, so if the
@@ -134,9 +134,19 @@ Mac, not over SSH (`errSecInternalComponent` means the keychain was locked).
 
 Then run `./build.sh`: it puts a signed bridge into the app, under
 `Contents/Helpers`. The app also finds a bridge beside its own bundle or in
-`/Applications`. `build_bridge.sh` signs for development, so the result only runs
-on Macs registered with your team. A release needs the bridge exported with a
-Developer ID certificate and profile; `build.sh` refuses to notarise without it.
+`/Applications`.
+
+Signed this way the bridge only runs on Macs registered with your team. For a
+release, create a **Developer ID** profile for the bridge's App ID at
+**Certificates, Identifiers & Profiles → Profiles** (Xcode cannot make it: it
+asks for the development variant of the capability), open the file once to
+install it, and pass its name:
+
+```bash
+DEVELOPMENT_TEAM=ABCDE12345 BRIDGE_PROFILE="My profile" ./xcode/build_bridge.sh
+```
+
+`build.sh` refuses to notarise an app whose bridge is not signed with Developer ID.
 
 Check where it stands at any point:
 
@@ -164,20 +174,22 @@ ready**, and games see a controller named *DJI RC Virtual Gamepad*.
 
 ## What the gamepad looks like
 
-The bridge publishes a standard HID gamepad (macOS 15 or newer). Programs that
-read HID devices see it; this was checked with `IOHIDManager` on macOS 27. In
-the same test Apple's GameController framework did **not** list it, so games
-that only use that framework may not find it. Up is negative on `Y` and `Ry`,
-as HID defines it. All eight stick directions and both dials were checked with a
-real DJI RC (RM330).
+The bridge (macOS 15 or newer) publishes *DJI RC Virtual Gamepad* with the vendor
+and product ID and the input report of an Xbox Wireless Controller. ViGEm does
+the same on Windows, with an Xbox 360 pad. Apple's GameController framework only
+accepts pads it knows: with an ID of our own it refused the device, and games
+built on it, such as Roblox, saw no controller. Vibration is not implemented.
 
 | Element | Report field | Range |
 |---------|--------------|-------|
-| Left stick | `X`, `Y` | -32768..32767 |
-| Right stick | `Rx`, `Ry` | -32768..32767 |
-| Left trigger | `Z` | 0..255 |
-| Right trigger | `Rz` | 0..255 |
-| Buttons | 16-bit mask | A, B, X, Y, LB, RB, Back, Start, LS, RS, D-pad |
+| Left stick | `X`, `Y` | 0..65535, up is 0 |
+| Right stick | `Z`, `Rz` | 0..65535, up is 0 |
+| Triggers | Brake, Accelerator | 0..1023 |
+| D-pad | Hat switch | 0 released, 1 up, then clockwise |
+| Buttons | bit mask | A, B, X, Y, LB, RB, Back, Start, LS, RS |
+
+All eight stick directions and both dials were checked with a real DJI RC
+(RM330) on macOS 27.
 
 One HID input report is pushed per RC sample, and identical consecutive reports
 are suppressed.
