@@ -75,6 +75,11 @@ class Application:
         # macOS: name the process so the menu bar shows the app name, not "Python"
         if sys.platform == 'darwin':
             os.environ.setdefault('QT_MAC_WANTS_LAYER', '1')
+            try:
+                from src.gamepad_macos import stay_awake
+                stay_awake()
+            except Exception as e:
+                logger.warning("macOS may slow the app down in the background: %s", e)
 
         app = QApplication(sys.argv)
         app.setApplicationName(__app_name__)
