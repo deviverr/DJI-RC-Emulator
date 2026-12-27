@@ -109,6 +109,15 @@ class Devices(unittest.TestCase):
         self.assertIsNone(adb.find_joystick_node('PHONE1'))
         self.assertEqual(adb.find_ignored_nodes('RC1'), {'/dev/input/event2'})
 
+    def test_phone_does_not_hide_a_controller_waiting_for_its_prompt(self):
+        listing = '\n'.join(line for line in DEVICES.split('\n') if not line.startswith('RC1'))
+        run = lambda args, timeout=10.0: listing if args[0] == 'devices' else fake_run_adb(args)
+        with mock.patch.object(adb, 'find_adb', return_value='adb'), \
+                mock.patch.object(adb, '_run_adb', run), \
+                self.assertRaises(ConnectionError) as caught:
+            adb.ADBJoystickTransport().open()
+        self.assertEqual(str(caught.exception), adb.UNAUTHORIZED_HELP)
+
     def test_joystick_found_by_axes_when_the_name_is_new(self):
         for mask, expected in (('3003f', '/dev/input/event6'),
                                ('30000 3f', '/dev/input/event6'),   # two 32-bit words
