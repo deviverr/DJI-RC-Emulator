@@ -247,11 +247,9 @@ export NOTARY_PROFILE="djirc"
 signature, submits for notarisation, staples the ticket and reports the
 Gatekeeper verdict. Without `NOTARY_PROFILE` it stops after signing.
 
-To include the virtual gamepad, drop the provisioning profile carrying
-`com.apple.developer.hid.virtual.device` at
-`packaging/embedded.provisionprofile` first — `build.sh` detects it, embeds it,
-and switches to `packaging/entitlements-hid.plist`. See
-[docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
+To include the virtual gamepad, build and sign the bridge first with
+`DEVELOPMENT_TEAM=TEAMID ./xcode/build_bridge.sh`; `build.sh` then puts it into
+the app. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 ---
 
@@ -262,7 +260,8 @@ and switches to `packaging/entitlements-hid.plist`. See
 - Reboot after installing
 
 ### "Unavailable — visualiser only" (macOS)
-- Expected unless the app is signed with the virtual-HID entitlement
+- Expected unless the app contains a bridge signed with the virtual-HID
+  entitlement, or on macOS 14 (the bridge needs macOS 15)
 - The RC connection, stick visualiser and all tuning still work
 - See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md)
 

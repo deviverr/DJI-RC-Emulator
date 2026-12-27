@@ -74,10 +74,11 @@ Capabilities list, and you cannot self-issue it.
    provisioning and entitlements. Describe the use case: a virtual HID gamepad
    mirroring a physically attached DJI remote controller so simulators can read
    it.
-3. When granted, enable the entitlement on the App ID for
-   `art.deviver.djircemulator` in **Certificates, Identifiers & Profiles**, then
-   generate a provisioning profile for it. A **Developer ID** profile for
-   release; a **Development** profile is enough to test locally first.
+3. When granted, open the bridge's App ID (`art.deviver.djircemulator.bridge`)
+   under **Certificates, Identifiers & Profiles → Identifiers**, tick **HID
+   Virtual Device** on the *Capabilities* tab and save. The approval alone does
+   nothing until this is done. Xcode then makes the development profile by
+   itself; a release needs a **Developer ID** certificate and profile.
 
 macOS 15 and later also expose `CoreHID.HIDVirtualDevice`, a supported public
 API for the same thing. It requires exactly the same entitlement, so it is not a
@@ -114,8 +115,13 @@ Or from the terminal:
 DEVELOPMENT_TEAM=ABCDE12345 ./xcode/build_bridge.sh
 ```
 
-The result must end up somewhere the app looks: `dist/`, beside the app bundle,
-or `/Applications`. The script copies it into `dist/`.
+Signing needs the key in your login keychain, so run this in Terminal on the
+Mac, not over SSH (`errSecInternalComponent` means the keychain was locked).
+
+Then run `./build.sh`: it puts a signed bridge into the app, under
+`Contents/Helpers`. An app built from source also finds the bridge in `dist/`,
+beside the app bundle, or in `/Applications`. A bridge signed for development
+only runs on Macs registered with your team.
 
 Check where it stands at any point:
 
@@ -143,8 +149,11 @@ controller named *DJI RC Virtual Gamepad*.
 
 ## What the gamepad looks like
 
-`src/gamepad_macos.py` publishes a standard HID gamepad, so SDL, Unity and
-Apple's GameController framework all recognise it without a custom mapping:
+The bridge publishes a standard HID gamepad (macOS 15 or newer). Programs that
+read HID devices see it; this was checked with `IOHIDManager` on macOS 27. In
+the same test Apple's GameController framework did **not** list it, so games
+that only use that framework may not find it. Up is negative on `Y` and `Ry`,
+as HID defines it.
 
 | Element | Report field | Range |
 |---------|--------------|-------|
