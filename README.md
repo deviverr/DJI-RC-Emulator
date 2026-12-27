@@ -184,7 +184,7 @@ the computer. They stay in the mapping list for models that do send them.
 
 | Controller | Status |
 |-----------|--------|
-| DJI RC (RM330) | ✅ Tested in development (1.1 on Windows, the 1.2 port on macOS) |
+| DJI RC (RM330) | ✅ Tested with the real controller: 1.1 on Windows, sticks and dials with the virtual gamepad on macOS 27. No buttons over plain USB |
 | DJI RC-N1 | Should work (same protocol) |
 | DJI RC 231 (Mavic 3) | Should work (same protocol) |
 | DJI RC-N2 | Should work (same protocol) |

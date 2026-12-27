@@ -168,7 +168,8 @@ The bridge publishes a standard HID gamepad (macOS 15 or newer). Programs that
 read HID devices see it; this was checked with `IOHIDManager` on macOS 27. In
 the same test Apple's GameController framework did **not** list it, so games
 that only use that framework may not find it. Up is negative on `Y` and `Ry`,
-as HID defines it.
+as HID defines it. All eight stick directions and both dials were checked with a
+real DJI RC (RM330).
 
 | Element | Report field | Range |
 |---------|--------------|-------|
