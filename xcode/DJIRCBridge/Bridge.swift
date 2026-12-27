@@ -116,15 +116,16 @@ struct Bridge {
         emit("READY DJI RC Virtual Gamepad")
 
         // Forward reports until stdin closes, which is how the parent stops us.
-        let input = FileHandle.standardInput
+        // read(2) returns what is there. FileHandle.read(upToCount:) waits until
+        // all the bytes asked for have arrived, which held reports back for a second.
+        var chunk = [UInt8](repeating: 0, count: reportSize * 64)
         var buffer = Data()
 
         while true {
-            guard let chunk = try? input.read(upToCount: reportSize * 64),
-                  !chunk.isEmpty else {
-                break
-            }
-            buffer.append(chunk)
+            let count = read(STDIN_FILENO, &chunk, chunk.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { break }
+            buffer.append(contentsOf: chunk[..<count])
 
             while buffer.count >= reportSize {
                 let report = buffer.prefix(reportSize)
