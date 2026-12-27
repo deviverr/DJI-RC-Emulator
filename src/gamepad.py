@@ -99,11 +99,11 @@ def unavailable_message() -> str:
     if sys.platform == 'darwin':
         return (
             "Virtual gamepad backend unavailable on this macOS build. "
-            "The RC will still connect and the stick visualiser will work."
+            "The RC will still connect and the live view will work."
         )
     return (
         "No virtual gamepad backend for this platform. "
-        "The RC will still connect and the stick visualiser will work."
+        "The RC will still connect and the live view will work."
     )
 
 

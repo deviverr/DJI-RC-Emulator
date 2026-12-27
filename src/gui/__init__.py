@@ -1,18 +1,16 @@
 """GUI package for DJI RC Emulator."""
 import sys
 
-# Qt resolves the first family that exists on the system, so a stack keeps the
-# native look on every platform: Segoe UI on Windows, San Francisco on macOS,
-# and whatever the desktop provides elsewhere.
-UI_FONT_STACK = "'Segoe UI', '.AppleSystemUIFont', 'SF Pro Text', 'Helvetica Neue', sans-serif"
-
-# Monospace family used for numeric read-outs.
+# The first family that exists is used. Bahnschrift ships with Windows 10 and
+# matches the lettering on the controller; elsewhere the system font is used.
 if sys.platform == 'darwin':
-    UI_FONT_FAMILY = ".AppleSystemUIFont"
+    UI_FONT_FAMILIES = [".AppleSystemUIFont", "Helvetica Neue"]
     MONO_FONT_FAMILY = "Menlo"
 elif sys.platform == 'win32':
-    UI_FONT_FAMILY = "Segoe UI"
+    UI_FONT_FAMILIES = ["Bahnschrift", "Segoe UI"]
     MONO_FONT_FAMILY = "Consolas"
 else:
-    UI_FONT_FAMILY = "Sans Serif"
+    UI_FONT_FAMILIES = ["Noto Sans", "DejaVu Sans", "Sans Serif"]
     MONO_FONT_FAMILY = "Monospace"
+
+UI_FONT_STACK = ', '.join(f"'{family}'" for family in UI_FONT_FAMILIES)

@@ -8,8 +8,8 @@
 </h1>
 
 <p align="center">
-  <strong>v1.2</strong> — by <a href="https://deviver.art">deviver</a><br>
-  Turns your DJI RC controller into a virtual Xbox 360 gamepad for FPV simulators
+  <strong>v1.3</strong> — by <a href="https://deviver.art">deviver</a><br>
+  Turns your DJI RC controller into a virtual Xbox controller for FPV simulators
 </p>
 
 <p align="center">
@@ -21,9 +21,10 @@
 
 ---
 
-Use your **DJI RC** (RM330, RC-N1, RC-N2, RC231, etc.) as a virtual **Xbox 360 controller** in **Liftoff**, **VelociDrone**, **DCL**, or any PC game.
+Use your **DJI RC** (RM330, RC-N1, RC-N2, RC231, etc.) as a virtual **Xbox controller** in **Liftoff**, **VelociDrone**, **DCL**, or any other game, on **Windows** and **macOS**.
 
-The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML protocol, then emulates a gamepad via ViGEm.
+The RC connects via **USB-C**. The app reads its sticks, dials and buttons and shows
+them to games as an Xbox controller.
 
 <p align="center">
   <img src="assets/screenshot.png" alt="DJI RC Emulator Screenshot" width="680">
@@ -33,18 +34,23 @@ The RC connects via **USB-C** and the app reads sticks/buttons over the DJI DUML
 
 ## Features
 
-- **Live stick visualization** — see both sticks move in real-time
-- **6-channel support** — 4 sticks + camera wheel + scroll wheel
-- **Button mapping** — photo, video, 5-way stick, side buttons and both dials
-  mapped to Xbox buttons (which of them work depends on the controller, see
-  [Buttons](#buttons))
-- **Auto-connect** — finds the RC on launch, or when it is plugged in later
-- **Expo / Rates curves** — adjustable per-axis
-- **Axis remapping** — swap sticks, invert axes, Mode 1/2/3/4 presets
-- **Deadzones** — configurable per-axis
-- **Auto-reconnect** — handles USB disconnect/reconnect gracefully
+- **Your controller on the screen** — sticks, dials and buttons move live; click
+  one to change what it does. If something is missing, the drawn screen says what
+  and helps
+- **6 channels** — 4 stick axes and both dials
+- **Buttons** — photo, video, 5-way stick, side buttons and both dials as Xbox
+  buttons (which of them work depends on the controller, see [Buttons](#buttons))
+- **Triggers** — a stick or dial as LT or RT
+- **Curves** — expo, rate, dead zone and smoothing for every axis, with a live point
+  on the curve; invert
+- **Stick layout** — modes 1 to 4 or your own
+- **Profiles** — a set of settings for every game, one click to switch
+- **Connects by itself** — on launch, when plugged in later and after a lost cable
 - **Low latency** — every RC sample goes straight to the gamepad
-- **Setup wizard** — first-run tutorial with dependency checks
+- **Log** — what the app has been doing, to read, copy or save. Also in `app.log`
+  next to `config.json`
+- **Light and dark** — like the system, or your choice
+- **Setup guide** — on the first run and under Settings → App
 - **Persistent config** — settings are kept in `config.json` in
   `%APPDATA%\DJI RC Emulator` (Windows) or
   `~/Library/Application Support/DJI RC Emulator` (macOS). From source, a
@@ -60,15 +66,16 @@ they need no Python.
 - **Windows 10/11** — unzip, run `DJI RC Emulator.exe`. The
   [ViGEm Bus Driver](https://github.com/nefarius/ViGEmBus/releases) must be
   installed for games to see a gamepad.
-- **macOS 14.4+ (Apple silicon, tested on macOS 27 only)** — unzip, open `DJI RC Emulator.app`. The build is not
-  signed by Apple, so macOS blocks the first start: allow it under
-  **System Settings → Privacy & Security → Open Anyway**. On macOS the app is a
-  live monitor and does not create a gamepad yet (see below).
+- **macOS 14.4+ (Apple silicon, tested on macOS 27 only)** — unzip, open
+  `DJI RC Emulator.app`. The build is signed with a Developer ID but not notarised
+  by Apple, so macOS blocks the first start: allow it under
+  **System Settings → Privacy & Security → Open Anyway**. The gamepad needs
+  macOS 15 and your permission under **Privacy & Security → Accessibility**; the
+  app asks for it.
 
-> **1.2 is a pre-release.** The macOS port was developed with real controllers,
-> but the finished 1.2 builds have only been tested with simulated input. If
-> you try it with a real RC, please
-> [report how it went](https://github.com/deviverr/DJI-RC-Emulator/issues).
+> **1.3 is a pre-release.** On macOS the gamepad was tested in games with a real
+> DJI RC (RM330). The Windows build has only been tested with simulated input.
+> Please [report how it went](https://github.com/deviverr/DJI-RC-Emulator/issues).
 
 ---
 
@@ -112,12 +119,12 @@ they need no Python.
 > the app picks it by itself. Controllers without an Android side (RC-N1 and
 > friends) keep using the DUML path automatically.
 
-> **Virtual gamepad on macOS:** macOS has no ViGEm. The app publishes a virtual
-> HID gamepad through `IOHIDUserDevice` instead, which macOS only grants to apps
-> code-signed with the `com.apple.developer.hid.virtual.device` entitlement.
-> Without that entitlement the RC still connects and every stick, button and
-> tuning feature works — you just get a live monitor rather than a gamepad games
-> can see. Full details and signing steps: [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
+> **Virtual gamepad on macOS:** macOS has no ViGEm. A small signed helper inside the
+> app makes the gamepad, which macOS only allows with Apple's
+> `com.apple.developer.hid.virtual.device` entitlement. The ready-made app has it.
+> If you build the app yourself without that entitlement, the sticks move in the
+> app, but games see no gamepad. Details and signing steps:
+> [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 ---
 
@@ -161,10 +168,10 @@ python3 -m venv .venv
 
 1. **Connect your DJI RC** to your PC via the USB-C port on the bottom of the controller
 2. **Launch the app** — run `start.bat` or `python main.py`
-3. **Wait for the green status** — the app looks for the RC by itself. If it is not found, click **Scan**, select it from the dropdown and click **Connect**
-4. **Move the sticks** — you should see them move in the visualizer
-5. **Open your simulator** (Liftoff, etc.) — configure it to use the Xbox 360 controller
-6. **Adjust settings** — click Settings to tune expo, rates, deadzones, and button mapping
+3. **Wait for "Ready to play"** — the app looks for the RC by itself. If something is missing, the screen says what. To choose a controller yourself, use the list at the bottom
+4. **Move the sticks** — they move in the app too
+5. **Open your simulator** (Liftoff, etc.) — choose the Xbox controller
+6. **Adjust** — click a stick, dial or button in the app, or open Settings. Changes apply at once and are kept in the current profile
 
 ### Buttons
 
@@ -218,7 +225,7 @@ python -m unittest discover -s tests -t .
 ```
 
 They cover the DUML and ADB parsing, the connection logic, the stick and button
-mapping and the settings, using simulated controllers. No hardware or driver is
+mapping, the window and the settings, using simulated controllers. No hardware or driver is
 needed.
 
 ### Distributing the macOS build
@@ -257,16 +264,21 @@ provisioning profile. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 ## Troubleshooting
 
-### "ViGEm not available" error (Windows)
-- Install ViGEm Bus Driver from [github.com/nefarius/ViGEmBus/releases](https://github.com/nefarius/ViGEmBus/releases)
-- Reboot after installing
+The **Log** button shows what the app has been doing. Attach the saved log when you
+report a problem. It can contain your user name (in folder paths) and the serial
+number of your controller; remove them first if you want to keep them private.
 
-### "Unavailable — visualiser only" (macOS)
-- If it says *Allow in Privacy → Accessibility*, turn on DJI RC Emulator under
-  System Settings → Privacy & Security → Accessibility
-- Expected unless the app contains a bridge signed with the virtual-HID
-  entitlement, or on macOS 14 (the bridge needs macOS 15)
-- The RC connection, stick visualiser and all tuning still work
+### "Install the virtual gamepad" (Windows)
+- Install ViGEm Bus Driver from [github.com/nefarius/ViGEmBus/releases](https://github.com/nefarius/ViGEmBus/releases)
+- Restart the app; if that is not enough, the PC
+
+### "Allow the virtual gamepad" (macOS)
+- Turn on DJI RC Emulator under System Settings → Privacy & Security → Accessibility
+
+### "The virtual gamepad did not start" (macOS)
+- Expected on macOS 14 (the gamepad needs macOS 15), and in builds without a
+  helper signed with the virtual-HID entitlement
+- The connection, the live view and all settings still work
 - See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md)
 
 ### Sticks lag by about a second (smart controllers)
@@ -278,7 +290,7 @@ provisioning profile. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
   not `unauthorized`
 - Enable developer mode and USB debugging on the controller, replug, and accept
   the prompt on its screen
-- Pick your controller in the device dropdown; ADB entries are marked **(real-time)**
+- Pick your controller in the list at the bottom; ADB entries are marked **(real-time)**
 
 ### RC not detected
 - USB-C must be in the **bottom port** (not top/side)
@@ -289,7 +301,7 @@ provisioning profile. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
   (`adb kill-server`) — they hold the interface open
 
 ### Sticks not responding
-- Click "Connect" and check for green status
+- Click **Connect** and wait for "Ready to play"
 - Disconnect and reconnect if sticks respond slowly
 
 ---
@@ -298,7 +310,7 @@ provisioning profile. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 - Protocol based on [DJI_RC-N1_SIMULATOR_FLY_DCL](https://github.com/) by Ivan Yakymenko
 - Virtual gamepad via [ViGEm](https://vigem.org/) and [vgamepad](https://pypi.org/project/vgamepad/) on Windows
-- Virtual gamepad via `IOHIDUserDevice` (IOKit) on macOS
+- Virtual gamepad via CoreHID on macOS
 
 ---
 

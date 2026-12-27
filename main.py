@@ -6,31 +6,26 @@ virtual gamepad, and GUI.
 import sys
 import os
 import logging
+import platform
 import time
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtCore import QTimer
 
+from src import app_log
 from src.version import __version__, __app_name__
 from src.config_manager import ConfigManager
 from src.rc_connection import RCConnection
 from src.input_processor import InputProcessor
 from src.gamepad import VirtualGamepad, GAMEPAD_AVAILABLE, BACKEND, unavailable_message
 from src.usb_transport import load_custom_pids
-from src.gui import UI_FONT_FAMILY
+from src.gui import UI_FONT_FAMILIES
 from src.gui.main_window import MainWindow
-from src.gui.settings_dialog import SettingsDialog
 from src.gui.setup_wizard import (
     SetupWizard, check_missing_deps, should_show_wizard, mark_setup_done,
 )
 
-# Logging setup
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-    datefmt="%H:%M:%S",
-)
 logger = logging.getLogger("main")
 
 # Upper bound on how often RC samples are handed to the GUI thread.
@@ -43,6 +38,7 @@ class Application:
     def __init__(self):
         self.config_mgr = ConfigManager()
         self.config = self.config_mgr.load()
+        app_log.set_detailed(self.config.get('detailed_log', False))
 
         # Load custom USB PIDs from config
         custom_pids = self.config.get('custom_usb_pids', [])
@@ -63,6 +59,7 @@ class Application:
         self.window: MainWindow | None = None
         self._icon_path: str | None = None
         self._last_gui_emit = 0.0
+        self._gamepad_error = ""
 
     def run(self) -> int:
         # Windows: set the App User Model ID so the taskbar shows the correct icon
@@ -85,7 +82,7 @@ class Application:
         # Use the platform's native UI font rather than hard-coding Segoe UI.
         # Start from the current font: a bare QFont(family) is 12 pt everywhere.
         font = QFont(app.font())
-        font.setFamily(UI_FONT_FAMILY)
+        font.setFamilies(UI_FONT_FAMILIES)
         app.setFont(font)
 
         # Set application icon (prefer PNG — more reliable with Qt)
@@ -108,21 +105,20 @@ class Application:
             if found:
                 break
 
-        # Show setup wizard on first run
-        if should_show_wizard():
-            missing = check_missing_deps()
-            wizard = SetupWizard(missing)
-            wizard.exec()
-            mark_setup_done()
-
-        # Create main window
-        self.window = MainWindow()
+        # The window sets the theme, which the guide uses too
+        self.window = MainWindow(self.config)
         self.window.restore_window_geometry(self.config.get('window', {}))
+
+        # Show the setup guide on the first run
+        if should_show_wizard():
+            self._show_guide()
+            mark_setup_done()
 
         # Wire up callbacks
         self.window.on_connect_clicked = self._on_connect
         self.window.on_disconnect_clicked = self._on_disconnect
-        self.window.on_settings_clicked = self._on_settings
+        self.window.settings_changed.connect(self._apply_settings)
+        self.window.guide_wanted.connect(self._show_guide)
 
         # Wire up RC connection callbacks (thread-safe via Qt signals)
         self.rc.on_stick_data = self._on_stick_data
@@ -130,13 +126,13 @@ class Application:
         self.rc.on_error = self._on_error
 
         # Gamepad error callback
-        self.gamepad.on_error = self._on_error
+        self.gamepad.on_error = self._on_gamepad_error
 
         # Initialize virtual gamepad
         if GAMEPAD_AVAILABLE:
             self.gamepad.initialize()
         else:
-            self.window.set_statusbar(unavailable_message())
+            logger.warning(unavailable_message())
         self._show_gamepad_status()
 
         # Stats timer — update stats bar once per second
@@ -159,17 +155,18 @@ class Application:
 
         return app.exec()
 
+    def _show_guide(self):
+        SetupWizard(check_missing_deps(), self.window).exec()
+
     def _show_gamepad_status(self):
         if self.gamepad.is_initialized:
-            text = ("Xbox 360 Controller ready" if BACKEND == "vigem"
-                    else "Virtual HID gamepad ready")
+            self.window.set_gamepad_state('ready')
         elif self.gamepad.needs_permission:
-            text = "Allow in Privacy → Accessibility"
+            self.window.set_gamepad_state('permission')
         elif not GAMEPAD_AVAILABLE and sys.platform == 'win32':
-            text = "MISSING: Install ViGEm"
+            self.window.set_gamepad_state('missing')
         else:
-            text = "Unavailable — visualiser only"
-        self.window.set_gamepad_status(text)
+            self.window.set_gamepad_state('unavailable', self._gamepad_error)
 
     def _force_win32_icon(self):
         """Use Win32 API to set the icon directly on the HWND — ensures taskbar icon."""
@@ -216,8 +213,6 @@ class Application:
             self.rc.set_port_override(device_info)
         self.rc.start()
         if self.window:
-            if GAMEPAD_AVAILABLE:   # else keep the text on how to install it
-                self.window.set_statusbar("Searching for a DJI RC...")
             self.window.set_connecting(True)
 
     def _on_disconnect(self):
@@ -253,19 +248,16 @@ class Application:
             self.window.connection_changed.emit(connected, port)
 
     def _on_error(self, message: str):
-        """Called from RC thread or gamepad on error."""
-        logger.error(message)
+        """Called from the RC thread, which has logged the message already."""
         if self.window:
             self.window.error_received.emit(message)
 
-    def _on_settings(self):
-        """Open settings dialog."""
-        dialog = SettingsDialog(self.config, self.window)
-        dialog.settings_changed.connect(self._apply_settings)
-        dialog.exec()
+    def _on_gamepad_error(self, message: str):
+        logger.error(message)
+        self._gamepad_error = message.strip().splitlines()[0] if message.strip() else ""
 
     def _apply_settings(self, new_settings: dict):
-        """Apply changed settings from the dialog."""
+        """Take over settings that were changed in the window."""
         self.config_mgr.update(new_settings)
         self.config = self.config_mgr.config
 
@@ -281,13 +273,10 @@ class Application:
         if custom_pids:
             load_custom_pids(custom_pids)
 
-        # Update deadzone display on stick widgets
+        app_log.set_detailed(self.config.get('detailed_log', False))
         if self.window:
-            self.window.update_deadzones(self.config)
-
-        logger.info("Settings applied and saved")
-        if self.window:
-            self.window.set_statusbar("Settings updated")
+            self.window.set_config(self.config)
+        logger.info("Settings saved: %s", ", ".join(sorted(new_settings)))
 
     def _update_stats(self):
         """Push connection stats to the main window (called at 1 Hz)."""
@@ -315,6 +304,8 @@ class Application:
 
 
 def main():
+    app_log.start_logging()
+    logger.info("%s %s on %s", __app_name__, __version__, platform.platform())
     app = Application()
     sys.exit(app.run())
 

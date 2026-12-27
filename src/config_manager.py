@@ -62,9 +62,12 @@ DEFAULT_CONFIG = {
     "camera_button_threshold": 0.8,
     "profiles": {},                     # name -> config snapshot
     "active_profile": "default",
+    "profiles_follow_edits": True,      # see ConfigManager._adopt_old_profiles
+    "theme": "system",                  # system | light | dark
+    "detailed_log": False,
     "window": {
-        "width": 780,
-        "height": 580,
+        "width": 1040,
+        "height": 740,
         "x": None,
         "y": None,
     },
@@ -105,6 +108,62 @@ def deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+def _repaired(value, default):
+    """The value, with defaults wherever its type would break the app."""
+    if isinstance(default, dict):
+        if not isinstance(value, dict):
+            return copy.deepcopy(default)
+        return {key: _repaired(item, default[key]) if key in default else item
+                for key, item in value.items()}
+    if isinstance(default, str) and value is None:
+        return ""                       # an axis or button switched off by hand
+    if isinstance(default, (bool, str, list)):
+        return value if isinstance(value, type(default)) else copy.deepcopy(default)
+    if isinstance(default, (int, float)):
+        good = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return value if good else default
+    return value
+
+
+# What a profile remembers. The rest belongs to the computer, not to a game.
+PROFILE_KEYS = ('axes', 'smoothing', 'axis_mapping', 'button_mapping',
+                'trigger_mapping', 'camera_button_threshold')
+
+
+def profile_snapshot(config: dict) -> dict:
+    """The current settings in the form a profile stores them."""
+    return copy.deepcopy({key: config[key] for key in PROFILE_KEYS if key in config})
+
+
+def with_profile(config: dict, name: str) -> dict:
+    """
+    The config after switching to a profile; a new name starts as a copy.
+
+    A profile follows the edits made while it is active, so the settings in use
+    are first stored under the old name.
+    """
+    result = copy.deepcopy(config)
+    profiles = result.setdefault('profiles', {})
+    profiles[result.get('active_profile', 'default')] = profile_snapshot(config)
+    chosen = profiles.setdefault(name, profile_snapshot(config))
+    # Profiles from older versions lack newer settings: keep the current ones
+    result = deep_merge(result, {k: v for k, v in chosen.items() if k in PROFILE_KEYS})
+    result['active_profile'] = name
+    return copy.deepcopy(result)
+
+
+def without_profile(config: dict, name: str) -> dict:
+    """The config after deleting a profile. The active one hands over to another."""
+    result = copy.deepcopy(config)
+    if name == result.get('active_profile'):
+        others = sorted(set(result.get('profiles', {})) - {name})
+        if not others:
+            return result
+        result = with_profile(result, others[0])
+    result.get('profiles', {}).pop(name, None)
+    return result
+
+
 class ConfigManager:
     """
     Manages application configuration with JSON persistence.
@@ -140,7 +199,14 @@ class ConfigManager:
                     loaded = json.load(f)
                 if not isinstance(loaded, dict):
                     raise ValueError("top level is not an object")
-                self._config = deep_merge(copy.deepcopy(DEFAULT_CONFIG), loaded)
+                self._config = _repaired(deep_merge(copy.deepcopy(DEFAULT_CONFIG), loaded),
+                                         DEFAULT_CONFIG)
+                self._config['active_profile'] = self._config['active_profile'] or "default"
+                self._config['profiles'] = {
+                    name: _repaired(profile, {k: DEFAULT_CONFIG[k] for k in PROFILE_KEYS})
+                    for name, profile in self._config['profiles'].items() if isinstance(profile, dict)}
+                if 'profiles_follow_edits' not in loaded:
+                    self._adopt_old_profiles()
                 logger.info("Config loaded from %s", self._path)
             except (ValueError, OSError) as e:   # bad JSON or bad encoding
                 logger.warning("Failed to load config (%s), using defaults", e)
@@ -150,6 +216,21 @@ class ConfigManager:
             self._config = copy.deepcopy(DEFAULT_CONFIG)
             self.save()  # Create the default config file
         return self._config
+
+    def _adopt_old_profiles(self):
+        """
+        Up to 1.2 a profile changed only on Save, so the settings in use may
+        differ from the active one. Give them a name of their own: the saved
+        profile would otherwise be overwritten at the next switch.
+        """
+        profiles, name = self._config['profiles'], self._config['active_profile']
+        if name not in profiles:
+            return
+        number = 1
+        while name in profiles:
+            name = "default" if number == 1 else f"default {number}"
+            number += 1
+        self._config['active_profile'] = name
 
     def save(self):
         """Save current config to disk."""
