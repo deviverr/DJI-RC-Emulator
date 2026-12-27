@@ -329,6 +329,11 @@ class ADBJoystickTransport:
                 self._model = match['model'].replace('_', ' ') or match['product']
                 break
         if not self._node:
+            # The devices that answered may be phones, with the controller still
+            # waiting for its debugging prompt
+            if any(d['state'] == 'unauthorized'
+                   for d in scan_adb_devices(include_unauthorized=True)):
+                raise ConnectionError(UNAUTHORIZED_HELP)
             raise ConnectionError(
                 "Could not find the joystick input device on the controller. "
                 "Expected an entry named 'DJI embedded joystick' in "
