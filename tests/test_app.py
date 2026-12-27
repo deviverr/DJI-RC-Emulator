@@ -32,7 +32,7 @@ class LinkLoss(unittest.TestCase):
             app.gamepad._gamepad, app.gamepad._initialized = mock.Mock(), True
             send = app.gamepad._gamepad.send
             app._on_stick_data(FULL)
-            self.assertEqual(send.call_args.args, (0, 32767, 0, 0, 0, 0, 1))
+            self.assertEqual(send.call_args.args, (0, -32767, 0, 0, 0, 0, 1))
             app._on_connection_changed(False, '')
             self.assertEqual(send.call_args.args, (0,) * 7)
             app._on_stick_data(raw())       # smoothing does not remember full stick

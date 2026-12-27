@@ -79,6 +79,13 @@ class Mapping(unittest.TestCase):
         pad._push_machid({'video': True})
         self.assertEqual(pad._gamepad.send.call_args.args[-1], 1 << gamepad_macos.BUTTON_BITS['X'])
 
+    def test_macos_up_is_negative(self):
+        """HID Y axes grow downwards, unlike XInput's."""
+        pad = gamepad.VirtualGamepad()
+        pad._gamepad = mock.Mock()
+        pad._push_machid(InputProcessor().process(raw(left_v=1684, right_v=364, left_h=1684)))
+        self.assertEqual(pad._gamepad.send.call_args.args[:4], (32767, -32767, 0, 32767))
+
     def test_windows_backend(self):
         """The calls ViGEm would get, with a stand-in for the vgamepad package."""
         buttons = SimpleNamespace(**{v: v for v in gamepad.XBOX_BUTTONS.values()})

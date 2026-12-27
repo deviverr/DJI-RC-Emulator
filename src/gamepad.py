@@ -270,11 +270,12 @@ class VirtualGamepad:
                 if bit is not None:
                     buttons |= 1 << bit
 
+        # Up is positive in the app and in XInput, but negative on a HID Y axis
         self._gamepad.send(
             processed.get('gamepad_left_x', 0),
-            processed.get('gamepad_left_y', 0),
+            -processed.get('gamepad_left_y', 0),
             processed.get('gamepad_right_x', 0),
-            processed.get('gamepad_right_y', 0),
+            -processed.get('gamepad_right_y', 0),
             processed.get('left_trigger', 0),
             processed.get('right_trigger', 0),
             buttons,

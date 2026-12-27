@@ -255,8 +255,9 @@ def _bridge_search_roots() -> list:
     roots = []
     if getattr(sys, 'frozen', False):
         exe_dir = os.path.dirname(sys.executable)
-        # Inside our own .app: Contents/MacOS -> Contents/Resources, and beside it
+        # Inside our own .app (build.sh puts it in Contents/Helpers), and beside it
         roots += [
+            os.path.join(exe_dir, "..", "Helpers"),
             os.path.join(exe_dir, "..", "Resources"),
             exe_dir,
             os.path.join(exe_dir, "..", ".."),
