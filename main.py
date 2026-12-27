@@ -144,6 +144,8 @@ class Application:
                 self.window.set_gamepad_status("Xbox 360 Controller ready")
             else:
                 self.window.set_gamepad_status("Virtual HID gamepad ready")
+        elif self.gamepad.needs_permission:
+            self.window.set_gamepad_status("Allow in Privacy → Accessibility")
         else:
             self.window.set_gamepad_status("Unavailable — visualiser only")
 
@@ -287,6 +289,8 @@ class Application:
 
     def _update_stats(self):
         """Push connection stats to the main window (called at 1 Hz)."""
+        if self.window and self.gamepad.retry_after_permission():
+            self.window.set_gamepad_status("Virtual HID gamepad ready")
         if self.window and self.rc.connected:
             self.window.update_stats(
                 self.rc.packets_per_sec,

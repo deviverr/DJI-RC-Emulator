@@ -84,6 +84,20 @@ macOS 15 and later also expose `CoreHID.HIDVirtualDevice`, a supported public
 API for the same thing. It requires exactly the same entitlement, so it is not a
 way around this step.
 
+## The user's permission
+
+The entitlement is not enough on its own. macOS also asks the *user*: the app
+has to be allowed under **System Settings → Privacy & Security →
+Accessibility**, once. Without it the kernel refuses the device
+(`kTCCServicePostEvent denied` in the system log) although everything is signed
+correctly. The app shows the system's request on the first start and creates the
+gamepad as soon as it is switched on, without a restart.
+
+macOS checks this for the program that started the bridge. Terminal and SSH
+often have the permission already, so a test from there passes while the same
+app opened from Finder is refused. An ad-hoc signed app loses the permission on
+every rebuild; one signed with a certificate keeps it.
+
 ## The bridge, and why it exists
 
 A managed entitlement is only honoured when a provisioning profile carrying it

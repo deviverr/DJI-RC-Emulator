@@ -260,6 +260,8 @@ the app. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 - Reboot after installing
 
 ### "Unavailable — visualiser only" (macOS)
+- If it says *Allow in Privacy → Accessibility*, turn on DJI RC Emulator under
+  System Settings → Privacy & Security → Accessibility
 - Expected unless the app contains a bridge signed with the virtual-HID
   entitlement, or on macOS 14 (the bridge needs macOS 15)
 - The RC connection, stick visualiser and all tuning still work

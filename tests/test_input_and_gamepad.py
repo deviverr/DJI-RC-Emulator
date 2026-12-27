@@ -86,6 +86,25 @@ class Mapping(unittest.TestCase):
         pad._push_machid(InputProcessor().process(raw(left_v=1684, right_v=364, left_h=1684)))
         self.assertEqual(pad._gamepad.send.call_args.args[:4], (32767, -32767, 0, 32767))
 
+    def test_macos_permission_is_requested_and_picked_up(self):
+        bridge = mock.Mock()
+        bridge.open.side_effect = RuntimeError('REFUSED')
+        with mock.patch.multiple(gamepad, BACKEND='machid', GAMEPAD_AVAILABLE=True,
+                                 MacVirtualGamepad=mock.Mock(side_effect=RuntimeError),
+                                 BridgeGamepad=lambda: bridge, find_bridge_binary=lambda: 'bridge',
+                                 input_control_allowed=mock.Mock(return_value=False),
+                                 ask_for_input_control=mock.Mock()):
+            pad = gamepad.VirtualGamepad()
+            pad.on_error = mock.Mock()
+            self.assertFalse(pad.initialize())
+            self.assertIn('Accessibility', pad.on_error.call_args.args[0])
+            self.assertFalse(pad.retry_after_permission())      # not allowed yet
+            gamepad.ask_for_input_control.assert_called_once()  # and not asked again
+            gamepad.input_control_allowed.return_value = True
+            bridge.open.side_effect = None
+            self.assertTrue(pad.retry_after_permission())
+            self.assertTrue(pad.is_initialized)
+
     def test_windows_backend(self):
         """The calls ViGEm would get, with a stand-in for the vgamepad package."""
         buttons = SimpleNamespace(**{v: v for v in gamepad.XBOX_BUTTONS.values()})

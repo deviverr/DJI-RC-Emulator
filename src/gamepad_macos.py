@@ -237,6 +237,28 @@ class MacVirtualGamepad:
             logger.debug("IOHIDUserDeviceHandleReport returned %#x", result & 0xFFFFFFFF)
 
 
+# --- Permission from the user -------------------------------------------------
+
+def input_control_allowed() -> bool:
+    """
+    Whether the user lets this app control the Mac (Privacy -> Accessibility).
+
+    Besides Apple's entitlement, macOS wants this consent before it creates a
+    virtual input device. It asks it of the app that started the bridge, not of
+    the bridge. Terminal and SSH often have it already, Finder launches do not.
+    """
+    lib = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
+    lib.AXIsProcessTrusted.restype = ctypes.c_bool
+    return lib.AXIsProcessTrusted()
+
+
+def ask_for_input_control() -> None:
+    """Show the system's request and list this app under Accessibility."""
+    lib = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
+    lib.CGRequestPostEventAccess.restype = ctypes.c_bool
+    lib.CGRequestPostEventAccess()
+
+
 # --- Signed helper bridge -----------------------------------------------------
 #
 # The entitlement can only be granted to a signed bundle carrying a provisioning

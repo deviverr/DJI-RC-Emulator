@@ -27,7 +27,7 @@ except Exception:
 try:
     from src.gamepad_macos import (
         MacVirtualGamepad, BridgeGamepad, find_bridge_binary,
-        BUTTON_BITS, MACOS_AVAILABLE,
+        BUTTON_BITS, MACOS_AVAILABLE, input_control_allowed, ask_for_input_control,
     )
 except Exception:  # pragma: no cover - import guard
     MacVirtualGamepad = None
@@ -132,6 +132,9 @@ class VirtualGamepad:
         # Button mapping: rc_source -> xbox_button_name
         self.button_map = dict(DEFAULT_CONFIG['button_mapping'])
 
+        # macOS: the user still has to allow the app under Accessibility
+        self.needs_permission = False
+
         # Callback for gamepad status
         self.on_error = None
 
@@ -172,6 +175,13 @@ class VirtualGamepad:
                 self.on_error(f"Failed to create virtual gamepad: {e}")
             return False
 
+    def retry_after_permission(self) -> bool:
+        """Create the gamepad once the user has allowed it. True when it is up."""
+        if not self.needs_permission or not input_control_allowed():
+            return False
+        self.needs_permission = False
+        return self.initialize()
+
     def _open_macos_gamepad(self):
         """
         Bring up the virtual gamepad on macOS.
@@ -194,7 +204,17 @@ class VirtualGamepad:
 
         if BridgeGamepad is not None and find_bridge_binary():
             device = BridgeGamepad()
-            device.open()
+            try:
+                device.open()
+            except RuntimeError:
+                if input_control_allowed():
+                    raise
+                self.needs_permission = True
+                ask_for_input_control()
+                raise RuntimeError(
+                    "macOS needs your permission: turn on DJI RC Emulator in System "
+                    "Settings → Privacy & Security → Accessibility."
+                ) from None
             logger.info("Virtual HID gamepad created via signed bridge")
             return device
 
