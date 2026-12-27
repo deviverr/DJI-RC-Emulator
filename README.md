@@ -249,7 +249,9 @@ Gatekeeper verdict. Without `NOTARY_PROFILE` it stops after signing.
 
 To include the virtual gamepad, build and sign the bridge first with
 `DEVELOPMENT_TEAM=TEAMID ./xcode/build_bridge.sh`; `build.sh` then puts it into
-the app. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
+the app. That script signs for development, which only works on Macs registered
+with your team; a release needs the bridge signed with Developer ID, which is
+not scripted yet. See [docs/MACOS_GAMEPAD.md](docs/MACOS_GAMEPAD.md).
 
 ---
 

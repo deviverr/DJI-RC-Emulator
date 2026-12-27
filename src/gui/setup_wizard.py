@@ -462,12 +462,14 @@ def check_missing_deps() -> dict:
         if not VGAMEPAD_AVAILABLE:
             missing['vigem'] = True
     elif sys.platform == 'darwin':
-        # Probe whether macOS will actually hand us a virtual HID device
+        # The bridge makes the gamepad; without it, probe whether macOS will
+        # hand this process a virtual HID device directly
         try:
-            from src.gamepad_macos import MacVirtualGamepad
-            probe = MacVirtualGamepad("DJI RC Virtual Gamepad (probe)")
-            probe.open()
-            probe.close()
+            from src.gamepad_macos import MacVirtualGamepad, find_bridge_binary
+            if not find_bridge_binary():
+                probe = MacVirtualGamepad("DJI RC Virtual Gamepad (probe)")
+                probe.open()
+                probe.close()
         except Exception:
             missing['virtual_hid'] = True
 

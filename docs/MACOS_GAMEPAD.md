@@ -133,33 +133,34 @@ Signing needs the key in your login keychain, so run this in Terminal on the
 Mac, not over SSH (`errSecInternalComponent` means the keychain was locked).
 
 Then run `./build.sh`: it puts a signed bridge into the app, under
-`Contents/Helpers`. An app built from source also finds the bridge in `dist/`,
-beside the app bundle, or in `/Applications`. A bridge signed for development
-only runs on Macs registered with your team.
+`Contents/Helpers`. The app also finds a bridge beside its own bundle or in
+`/Applications`. `build_bridge.sh` signs for development, so the result only runs
+on Macs registered with your team. A release needs the bridge exported with a
+Developer ID certificate and profile; `build.sh` refuses to notarise without it.
 
 Check where it stands at any point:
 
 ```bash
-"dist/DJI RC Bridge.app/Contents/MacOS/DJI RC Bridge" < /dev/null
+"xcode/build/Build/Products/Release/DJI RC Bridge.app/Contents/MacOS/DJI RC Bridge" < /dev/null
 ```
 
 `READY DJI RC Virtual Gamepad` means it works. `REFUSED ...` means the
-entitlement is not in effect yet.
+entitlement is not in effect, or the program you started it from lacks the
+permission described above.
 
 ## Verifying
 
 ```bash
-# Is the entitlement actually on the built binary?
-codesign -d --entitlements - "dist/DJI RC Emulator.app" 2>&1 | grep hid.virtual
+# Is the entitlement on the bridge inside the app?
+codesign -d --entitlements - "dist/DJI RC Emulator.app/Contents/Helpers/DJI RC Bridge.app" 2>&1 | grep hid.virtual
 
 # Does macOS hand over a device?
 ./tools/check_virtual_hid.py
 ```
 
 `tools/check_virtual_hid.py` prints `SUCCESS` and the device it created, or the
-precise reason it was refused. The app runs the same check at launch: when it
-passes, the status line reads **Virtual HID gamepad ready** and games see a
-controller named *DJI RC Virtual Gamepad*.
+reason it was refused. In the app the status line reads **Virtual HID gamepad
+ready**, and games see a controller named *DJI RC Virtual Gamepad*.
 
 ## What the gamepad looks like
 

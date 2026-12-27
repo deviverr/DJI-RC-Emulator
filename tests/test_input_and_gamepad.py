@@ -105,6 +105,13 @@ class Mapping(unittest.TestCase):
             self.assertTrue(pad.retry_after_permission())
             self.assertTrue(pad.is_initialized)
 
+            gamepad.input_control_allowed.return_value = False
+            bridge.open.side_effect = RuntimeError('REFUSED requires macOS 15 or later')
+            old = gamepad.VirtualGamepad()
+            self.assertFalse(old.initialize())
+            self.assertFalse(old.needs_permission)      # allowing it would not help
+            gamepad.ask_for_input_control.assert_called_once()
+
     def test_windows_backend(self):
         """The calls ViGEm would get, with a stand-in for the vgamepad package."""
         buttons = SimpleNamespace(**{v: v for v in gamepad.XBOX_BUTTONS.values()})

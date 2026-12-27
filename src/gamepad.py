@@ -176,11 +176,12 @@ class VirtualGamepad:
             return False
 
     def retry_after_permission(self) -> bool:
-        """Create the gamepad once the user has allowed it. True when it is up."""
+        """Once the user has allowed the gamepad, try again. True if it did try."""
         if not self.needs_permission or not input_control_allowed():
             return False
         self.needs_permission = False
-        return self.initialize()
+        self.initialize()
+        return True
 
     def _open_macos_gamepad(self):
         """
@@ -206,9 +207,12 @@ class VirtualGamepad:
             device = BridgeGamepad()
             try:
                 device.open()
-            except RuntimeError:
-                if input_control_allowed():
+            except RuntimeError as e:
+                # The bridge cannot tell a missing permission from a bad
+                # signature, but it does say when macOS is too old for it.
+                if 'requires macOS' in str(e) or input_control_allowed():
                     raise
+                logger.warning("Bridge: %s", e)
                 self.needs_permission = True
                 ask_for_input_control()
                 raise RuntimeError(

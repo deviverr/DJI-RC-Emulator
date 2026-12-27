@@ -10,7 +10,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.gamepad_macos import MacVirtualGamepad, MACOS_AVAILABLE  # noqa: E402
+from src.gamepad_macos import (  # noqa: E402
+    MacVirtualGamepad, BridgeGamepad, find_bridge_binary, MACOS_AVAILABLE,
+)
 
 
 def main() -> int:
@@ -19,7 +21,9 @@ def main() -> int:
         return 1
 
     print(f"euid: {os.geteuid()}")
-    device = MacVirtualGamepad("DJI RC Virtual Gamepad")
+    bridge = find_bridge_binary()
+    print(f"bridge: {bridge or 'none, trying directly'}")
+    device = BridgeGamepad(bridge) if bridge else MacVirtualGamepad("DJI RC Virtual Gamepad")
     try:
         device.open()
     except Exception as e:

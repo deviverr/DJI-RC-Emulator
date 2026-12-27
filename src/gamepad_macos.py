@@ -3,8 +3,7 @@ macOS virtual gamepad backend.
 
 macOS has no ViGEm equivalent. The closest built-in mechanism is
 IOHIDUserDevice (IOKit), which lets a userspace process publish a HID device
-that the rest of the system — including SDL, Unity and Apple's GameController
-framework — sees as a real gamepad.
+that the rest of the system sees as a real gamepad.
 
 Since macOS 11 the kernel only hands out an IOHIDUserDevice to a process whose
 code signature carries the `com.apple.developer.hid.virtual.device` entitlement.
@@ -248,8 +247,9 @@ def input_control_allowed() -> bool:
     the bridge. Terminal and SSH often have it already, Finder launches do not.
     """
     lib = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
-    lib.AXIsProcessTrusted.restype = ctypes.c_bool
-    return lib.AXIsProcessTrusted()
+    lib.CGPreflightPostEventAccess.restype = ctypes.c_bool   # what the kernel checks
+    lib.AXIsProcessTrusted.restype = ctypes.c_bool           # the switch in Settings
+    return lib.CGPreflightPostEventAccess() or lib.AXIsProcessTrusted()
 
 
 def ask_for_input_control() -> None:
@@ -282,7 +282,7 @@ def _bridge_search_roots() -> list:
             os.path.join(exe_dir, "..", "Helpers"),
             os.path.join(exe_dir, "..", "Resources"),
             exe_dir,
-            os.path.join(exe_dir, "..", ".."),
+            os.path.join(exe_dir, "..", "..", ".."),
         ]
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     roots += [
