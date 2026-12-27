@@ -10,7 +10,7 @@ import os
 import sys
 import threading
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QMainWindow, QMessageBox, QPushButton, QSizePolicy,
@@ -59,7 +59,7 @@ class MainWindow(QMainWindow):
     def __init__(self, config: dict | None = None):
         super().__init__()
         self.setWindowTitle(__app_name__)
-        self.setMinimumSize(920, 620)
+        self.setMinimumSize(880, 520)
         self._config = copy.deepcopy(config or DEFAULT_CONFIG)
         self._is_connected = False
         self._connecting = self._wanted = False
@@ -145,10 +145,12 @@ class MainWindow(QMainWindow):
         self._profile_btn = MenuButton()
         self._profile_btn.setToolTip("Every profile has its own settings")
         self._profile_menu = self._profile_btn.menu_to_open
+        self._profile_menu.aboutToShow.connect(self._fill_profile_menu)
         self._port_combo = Choice([("Find controller automatically", None)])
         self._port_combo.setAccessibleName("Controller")
         self._port_combo.setObjectName("pill")
         self._port_combo.setMaximumWidth(290)
+        self._port_combo.activated.connect(self._device_chosen)
         self._hint = label("", "soft", wrap=False)
         self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -308,7 +310,8 @@ class MainWindow(QMainWindow):
         connected = self._is_connected
         for widget, visible in (
                 (self._back_btn, not home), (self._profile_btn, home or settings),
-                (self._port_combo, home and not connected), (self._scan_btn, home and not connected),
+                (self._port_combo, home and not connected), 
+                (self._scan_btn, home and (not connected or self._problem == 'adb_auth')),
                 (self._log_btn, home), (self._settings_btn, home),
                 (self._connect_btn, home and not connected and not self._connecting),
                 (self._disconnect_btn, home and (connected or self._connecting)),
@@ -404,6 +407,8 @@ class MainWindow(QMainWindow):
         self._error = ""
         self._stats = ""
         self._view.set_live(connected)
+        if connected and (self._problem == 'driver' or port.startswith('ADB:')):
+            self._problem = None        # solved, and nobody looks again while connected
         if not connected:
             # Centre the display and drop a sample that was not drawn yet
             self._pending_stick_data = None
@@ -506,9 +511,13 @@ class MainWindow(QMainWindow):
         # their buttons and real-time sticks only that way.
         problem = ('adb_auth' if needs_adb_auth else
                    'driver' if needs_driver and not self._is_connected else None)
+        solved = self._problem == 'adb_auth' and any(dev['type'] == 'adb' for dev in devices)
         if problem != self._problem:
             self._problem = problem
             self._refresh()
+            if solved and not problem and self._is_connected:
+                self._on_disconnect()   # connect again, now with the buttons
+                self._on_connect()
 
     # -- Help --
 
@@ -583,6 +592,10 @@ class MainWindow(QMainWindow):
 
     # -- Connecting --
 
+    def _device_chosen(self):
+        if self._connecting:    # the running search goes on with the new choice
+            self._on_connect()
+
     def _on_connect(self):
         device_info = self._port_combo.currentData()  # None or dict
         if isinstance(device_info, dict) and device_info.get('type') in ('usb_zadig', 'adb_unauthorized'):
@@ -608,9 +621,12 @@ class MainWindow(QMainWindow):
         return {'x': geo.x(), 'y': geo.y(), 'width': geo.width(), 'height': geo.height()}
 
     def restore_window_geometry(self, config: dict):
-        self.resize(config.get('width', 1040), config.get('height', 740))
         x, y = config.get('x'), config.get('y')
         # The screen it was on may be gone
-        if x is not None and y is not None and any(
-                screen.availableGeometry().contains(x + 60, y + 10) for screen in QGuiApplication.screens()):
+        screen = QGuiApplication.screenAt(QPoint(x + 60, y + 10)) if None not in (x, y) else None
+        room = (screen or QGuiApplication.primaryScreen()).availableGeometry()
+        # Leave space for the title bar: the buttons are at the bottom edge
+        self.resize(min(config.get('width') or 1040, room.width() - 16),
+                    min(config.get('height') or 740, room.height() - 40))
+        if screen:
             self.move(x, y)

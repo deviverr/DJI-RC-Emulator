@@ -47,6 +47,25 @@ class Config(unittest.TestCase):
             self.write(data)
             self.assertEqual(ConfigManager(self.path).load(), DEFAULT_CONFIG, data)
 
+    def test_values_of_the_wrong_type_do_not_stop_the_app(self):
+        from src.input_processor import InputProcessor
+        for key in DEFAULT_CONFIG:
+            for bad in (None, 'text', [], 7):
+                self.write(json.dumps({key: bad}).encode())
+                config = ConfigManager(self.path).load()
+                if DEFAULT_CONFIG[key] is not None and key != 'theme':
+                    self.assertIsInstance(bad if config[key] == bad else config[key],
+                                          (int, float) if type(DEFAULT_CONFIG[key]) in (int, float)
+                                          else type(DEFAULT_CONFIG[key]), (key, bad))
+        self.write(b'{"axis_mapping": {"gamepad_left_x": null}, "active_profile": null,'
+                   b' "profiles": {"a": 1, "b": {"axes": null}}}')
+        config = ConfigManager(self.path).load()
+        self.assertEqual((config['axis_mapping']['gamepad_left_x'], config['active_profile']), ('', 'default'))
+        self.assertEqual(config['profiles'], {'b': {'axes': DEFAULT_CONFIG['axes']}})
+        processor = InputProcessor()
+        processor.load_from_config(config)
+        self.assertEqual(processor.process({'left_h': 1684})['gamepad_left_x'], 0)
+
     def test_deleted_profile_stays_deleted(self):
         manager = ConfigManager(self.path)
         manager.load()
@@ -157,6 +176,22 @@ class Panel(unittest.TestCase):
             'gamepad_right_x': 'left_h', 'gamepad_right_y': 'left_v'})
         self.assertTrue(panel.fields['segment_4'].isChecked())
         self.assertEqual(control_labels(panel.config)['left_stick'], 'Xbox right stick')
+
+    def test_enter_does_not_delete_the_field_it_was_pressed_in(self):
+        import shiboken6
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        panel = self.panel(DEFAULT_CONFIG)
+        for page, name, text in (('profiles', 'new_profile', 'Race'), ('connection', 'product_id', '1a2b')):
+            panel.show_page(page)
+            entry = panel.fields[name]
+            entry.setText(text)
+            alive = []
+            entry.returnPressed.connect(lambda e=entry: alive.append(shiboken6.isValid(e)))
+            QTest.keyClick(entry, Qt.Key.Key_Return)
+            self.assertEqual(alive, [True])
+        self.assertEqual(panel.config['active_profile'], 'Race')
+        self.assertEqual(panel.config['custom_usb_pids'], ['0x1A2B'])
 
     def test_product_id(self):
         panel = self.panel(DEFAULT_CONFIG)

@@ -9,7 +9,7 @@ from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -53,6 +53,8 @@ class Window(unittest.TestCase):
         self.addCleanup(patch.stop)
         window = main_window.MainWindow()
         window.show()
+        # Really delete it: its timer would go on scanning during the next tests
+        self.addCleanup(QApplication.sendPostedEvents, window, QEvent.Type.DeferredDelete)
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
         return window
@@ -133,6 +135,45 @@ class Window(unittest.TestCase):
         window.set_gamepad_state('ready')
         self.assertEqual(rows(), [])
         self.assertEqual(window._view.screen.title.text(), 'Ready to play')
+
+    def test_allowed_debugging_connects_again_with_the_buttons(self):
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        window.on_connect_clicked, window.on_disconnect_clicked = mock.Mock(), mock.Mock()
+        adb = {'type': 'adb', 'description': 'DJI RC', 'serial': '1'}
+        window._show_devices([adb | {'needs_auth': True}])
+        window._update_connection(True, 'USB:DJI RC')
+        self.assertTrue(window._scan_btn.isVisible())
+        window._show_devices([adb])
+        window.on_disconnect_clicked.assert_called_once_with()
+        window.on_connect_clicked.assert_called_once_with(None)
+        window._show_devices([adb | {'needs_auth': True}])
+        window._update_connection(True, 'ADB:DJI RC')
+        self.assertFalse(window._view.screen.rows)
+
+    def test_device_chosen_while_searching_is_used(self):
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        window.on_connect_clicked = mock.Mock()
+        window._show_devices([{'type': 'serial', 'device': 'COM9', 'description': 'test'}])
+        window.set_connecting(True)
+        window._port_combo.setCurrentIndex(1)
+        window._port_combo.activated.emit(1)
+        window.on_connect_clicked.assert_called_once_with({'type': 'serial', 'port': 'COM9'})
+
+    def test_window_fits_on_the_screen(self):
+        window = self.window()
+        window.setMinimumSize(1, 1)
+        window.restore_window_geometry({'width': 5000, 'height': 5000, 'x': None, 'y': None})
+        room = window.screen().availableGeometry()
+        self.assertLess(window.height(), room.height())
+        self.assertLess(window.width(), room.width())
+
+    def test_active_profile_stays_checked(self):
+        window = self.window()
+        window._profile_menu.actions()[0].trigger()
+        window._profile_menu.aboutToShow.emit()
+        self.assertTrue(window._profile_menu.actions()[0].isChecked())
 
     def test_buttons_follow_the_connection(self):
         window = self.window()

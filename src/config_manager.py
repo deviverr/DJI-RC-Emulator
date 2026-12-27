@@ -108,6 +108,23 @@ def deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+def _repaired(value, default):
+    """The value, with defaults wherever its type would break the app."""
+    if isinstance(default, dict):
+        if not isinstance(value, dict):
+            return copy.deepcopy(default)
+        return {key: _repaired(item, default[key]) if key in default else item
+                for key, item in value.items()}
+    if isinstance(default, str) and value is None:
+        return ""                       # an axis or button switched off by hand
+    if isinstance(default, (bool, str, list)):
+        return value if isinstance(value, type(default)) else copy.deepcopy(default)
+    if isinstance(default, (int, float)):
+        good = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return value if good else default
+    return value
+
+
 # What a profile remembers. The rest belongs to the computer, not to a game.
 PROFILE_KEYS = ('axes', 'smoothing', 'axis_mapping', 'button_mapping',
                 'trigger_mapping', 'camera_button_threshold')
@@ -182,7 +199,12 @@ class ConfigManager:
                     loaded = json.load(f)
                 if not isinstance(loaded, dict):
                     raise ValueError("top level is not an object")
-                self._config = deep_merge(copy.deepcopy(DEFAULT_CONFIG), loaded)
+                self._config = _repaired(deep_merge(copy.deepcopy(DEFAULT_CONFIG), loaded),
+                                         DEFAULT_CONFIG)
+                self._config['active_profile'] = self._config['active_profile'] or "default"
+                self._config['profiles'] = {
+                    name: _repaired(profile, {k: DEFAULT_CONFIG[k] for k in PROFILE_KEYS})
+                    for name, profile in self._config['profiles'].items() if isinstance(profile, dict)}
                 if 'profiles_follow_edits' not in loaded:
                     self._adopt_old_profiles()
                 logger.info("Config loaded from %s", self._path)

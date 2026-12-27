@@ -180,6 +180,10 @@ class SettingsPanel(QWidget):
         self._add(label(PAGES[page][0] if page else "Settings", "heading"))
         getattr(self, f"_build_{page or 'list'}")()
         self._layout.addStretch(1)
+        old = self._scroll.takeWidget()
+        if old:         # one of its widgets may still be handling a key press
+            old.hide()
+            old.deleteLater()
         self._scroll.setWidget(content)
         self._scroll.verticalScrollBar().setValue(position)
         if changed:
@@ -312,7 +316,8 @@ class SettingsPanel(QWidget):
         self._section("Your own layout")
         self._note("For each Xbox stick, the stick of your controller that moves it.")
         self._layout.addSpacing(6)
-        options = [(AXIS_NAMES[axis], axis) for axis in ('left_v', 'left_h', 'right_v', 'right_h')]
+        options = [("Nothing", ""), *((AXIS_NAMES[axis], axis)
+                                      for axis in ('left_v', 'left_h', 'right_v', 'right_h'))]
         for key, name in GAMEPAD_AXES.items():
             self._choice(key, name, options, mapping.get(key), lambda value, k=key: set_axis(k, value), stacked=True)
 
@@ -469,7 +474,7 @@ class SettingsPanel(QWidget):
         for key in {'buttons': ('button_mapping', 'camera_button_threshold'), 'layout': ('axis_mapping',),
                     'triggers': ('trigger_mapping',), 'app': ('theme', 'detailed_log'),
                     'connection': ('auto_connect', 'reconnect_interval_s', 'poll_interval_ms',
-                                   'rc_model_override'),
+                                   'rc_model_override', 'custom_usb_pids'),
                     'profiles': PROFILE_KEYS}.get(self.page, ()):
             config[key] = defaults[key]
         self._replace(config)
