@@ -134,7 +134,7 @@ REPORT_SIZE = struct.calcsize(_REPORT_FORMAT)
 # D-pad is not made of buttons there and becomes the hat value.
 BUTTON_BITS = {
     'A': 0, 'B': 1, 'X': 3, 'Y': 4,
-    'LB': 6, 'RB': 7, 'Back': 10, 'Start': 11,
+    'LB': 6, 'RB': 7, 'Back': 10, 'Start': 11, 'Guide': 12,
     'LS': 13, 'RS': 14,
     'DPad Up': 16, 'DPad Down': 17, 'DPad Left': 18, 'DPad Right': 19,
 }

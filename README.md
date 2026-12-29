@@ -8,7 +8,7 @@
 </h1>
 
 <p align="center">
-  <strong>v1.3</strong> — by <a href="https://deviver.art">deviver</a><br>
+  <strong>v1.4</strong> — by <a href="https://deviver.art">deviver</a><br>
   Turns your DJI RC controller into a virtual Xbox controller for FPV simulators
 </p>
 

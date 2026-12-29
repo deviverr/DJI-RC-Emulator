@@ -42,7 +42,7 @@ DEFAULT_CONFIG = {
         "gamepad_right_x": "right_h",
         "gamepad_right_y": "right_v",
     },
-    # RC input -> Xbox button name, "" = not mapped
+    # RC input -> what it does, "" = nothing. See assignments.py for the format.
     "button_mapping": {
         "camera_up": "Y",
         "camera_down": "B",
@@ -57,8 +57,17 @@ DEFAULT_CONFIG = {
         "hat_right": "DPad Right",
         "scroll_up": "Start",
         "scroll_down": "Back",
+        "left_stick_up": "",
+        "left_stick_down": "",
+        "left_stick_left": "",
+        "left_stick_right": "",
+        "right_stick_up": "",
+        "right_stick_down": "",
+        "right_stick_left": "",
+        "right_stick_right": "",
     },
-    "camera_button_threshold": 0.8,
+    "camera_button_threshold": 0.8,     # turn of a dial that counts as a press
+    "stick_button_threshold": 0.6,      # the same for a stick
     "profiles": {},                     # name -> config snapshot
     "active_profile": "default",
     "profiles_follow_edits": True,      # see ConfigManager._adopt_old_profiles
@@ -134,7 +143,7 @@ def _repaired(value, default):
 
 # What a profile remembers. The rest belongs to the computer, not to a game.
 PROFILE_KEYS = ('axes', 'smoothing', 'axis_mapping', 'button_mapping',
-                'trigger_mapping', 'camera_button_threshold')
+                'trigger_mapping', 'camera_button_threshold', 'stick_button_threshold')
 
 
 def profile_snapshot(config: dict) -> dict:

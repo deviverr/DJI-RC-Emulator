@@ -25,6 +25,15 @@ STICK_AXES = [AXIS_RIGHT_H, AXIS_RIGHT_V, AXIS_LEFT_H, AXIS_LEFT_V]
 # Axes that can be mapped to triggers
 TRIGGER_SOURCE_AXES = ['right_h', 'right_v', 'left_h', 'left_v', 'camera', 'scroll']
 
+# Every direction a stick or dial can be pushed in: name -> (axis, direction).
+# Past the threshold it counts as a button. Dials rest at slightly different values.
+DIAL_DIRECTIONS = {'camera_up': ('camera', 1), 'camera_down': ('camera', -1),
+                   'scroll_up': ('scroll', 1), 'scroll_down': ('scroll', -1)}
+STICK_DIRECTIONS = {f'{side}_stick_{way}': (f'{side}_{axis}', sign) for side in ('left', 'right')
+                    for way, axis, sign in (('up', 'v', 1), ('down', 'v', -1),
+                                            ('left', 'h', -1), ('right', 'h', 1))}
+RELEASE_MARGIN = 0.05       # let go a little later, or a shaking hand presses twice
+
 
 def normalize_raw(raw_value: int) -> float:
     """
@@ -126,13 +135,16 @@ class InputProcessor:
         self.trigger_lt_axis: str | None = None
         self.trigger_rt_axis: str | None = None
 
-        # Camera wheel thresholds for button mapping
+        # How far a dial or stick is pushed before it counts as a button
         self.camera_button_threshold = 0.8
+        self.stick_button_threshold = 0.6
+        self._pushed: set[str] = set()
 
     def reset(self):
         """Forget the previous samples, for use when the connection ends."""
         self._smoothed.clear()
         self._smooth_init.clear()
+        self._pushed.clear()
 
     def _apply_smoothing(self, axis: str, value: float) -> float:
         """Apply exponential moving average smoothing to an axis value."""
@@ -188,28 +200,29 @@ class InputProcessor:
 
             normalized[axis] = val
 
+        # The dials: camera is the left one, scroll the right one (6th channel)
+        for dial in ('camera', 'scroll'):
+            normalized[dial] = normalize_raw(raw_data.get(dial, RAW_CENTER))
+
         # Apply axis remapping and convert to gamepad range
-        result = {'stick_input': stick_input}
+        result = {'stick_input': stick_input, 'camera': normalized['camera'], 'scroll': normalized['scroll']}
         for gamepad_axis, physical_axis in self.axis_map.items():
             val = normalized.get(physical_axis, 0.0)
+            if physical_axis in ('camera', 'scroll'):
+                val = apply_deadzone(val, 0.02)
             result[gamepad_axis] = to_gamepad_range(val)
 
-        # Camera wheel
-        raw_camera = raw_data.get('camera', RAW_CENTER)
-        camera_norm = normalize_raw(raw_camera)
-        normalized['camera'] = camera_norm
-        result['camera'] = camera_norm
-        result['camera_up'] = camera_norm > self.camera_button_threshold
-        result['camera_down'] = camera_norm < -self.camera_button_threshold
-
-        # Right dial (6th channel). Held like the left one: a press that lasts
-        # for a single sample is over before most games look at the gamepad.
-        raw_scroll = raw_data.get('scroll', RAW_CENTER)
-        scroll_norm = normalize_raw(raw_scroll)
-        normalized['scroll'] = scroll_norm
-        result['scroll'] = scroll_norm
-        result['scroll_up'] = scroll_norm > self.camera_button_threshold
-        result['scroll_down'] = scroll_norm < -self.camera_button_threshold
+        # Directions as buttons, held as long as the stick or dial is. They follow
+        # the hand: the curve and the inversion are for the Xbox sticks only.
+        result['travel'] = travel = {}
+        for directions, values, threshold in (
+                (DIAL_DIRECTIONS, normalized, self.camera_button_threshold),
+                (STICK_DIRECTIONS, stick_input, self.stick_button_threshold)):
+            for name, (axis, sign) in directions.items():
+                travel[name] = max(0.0, values[axis] * sign)
+                held = travel[name] >= max(0.05, threshold - (RELEASE_MARGIN if name in self._pushed else 0))
+                (self._pushed.add if held else self._pushed.discard)(name)
+                result[name] = held
 
         # Trigger mapping (RC axis positive range → 0..255)
         result['left_trigger'] = self._compute_trigger(self.trigger_lt_axis, normalized)
@@ -258,6 +271,7 @@ class InputProcessor:
             self.axis_map.update(mapping)
 
         self.camera_button_threshold = config.get('camera_button_threshold', 0.8)
+        self.stick_button_threshold = config.get('stick_button_threshold', 0.6)
 
     def save_to_config(self) -> dict:
         """Export settings to a config dict."""
@@ -278,4 +292,5 @@ class InputProcessor:
             },
             'axis_mapping': dict(self.axis_map),
             'camera_button_threshold': self.camera_button_threshold,
+            'stick_button_threshold': self.stick_button_threshold,
         }

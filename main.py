@@ -11,13 +11,14 @@ import time
 
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFont, QIcon
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 
 from src import app_log, controllers
 from src.version import __version__, __app_name__
 from src.config_manager import ConfigManager
 from src.rc_connection import RCConnection
 from src.input_processor import InputProcessor
+from src.assignments import Assignments
 from src.gamepad import VirtualGamepad, GAMEPAD_AVAILABLE, BACKEND, unavailable_message
 from src.usb_transport import load_custom_pids
 from src.gui import UI_FONT_FAMILIES
@@ -50,6 +51,10 @@ class Application:
 
         self.gamepad = VirtualGamepad()
         self.gamepad.load_from_config(self.config)
+
+        self.assignments = Assignments(self._on_app_action)
+        self.assignments.load(self.config['button_mapping'])
+        self._paused = False        # nothing reaches the games
 
         self.rc = RCConnection()
         self.rc.set_poll_interval(self.config.get('poll_interval_ms', 5))
@@ -124,6 +129,8 @@ class Application:
         self.window.on_disconnect_clicked = self._on_disconnect
         self.window.settings_changed.connect(self._apply_settings)
         self.window.guide_wanted.connect(self._show_guide)
+        self.window.pause_wanted.connect(self._set_paused)
+        app.applicationStateChanged.connect(self._on_app_state)
 
         # Show the setup guide on the first run
         if should_show_wizard():
@@ -232,11 +239,12 @@ class Application:
     def _on_stick_data(self, raw_data: dict):
         """Called from RC thread with raw stick data. Process and push to gamepad."""
         processed = self.input_proc.process(raw_data)
+        for_games = self.assignments.update(processed, self._paused)
 
         # Push every sample to the virtual gamepad — no background thread,
-        # no lock contention, no dropped input.
+        # no dropped input.
         if self.gamepad.is_initialized:
-            self.gamepad.push(processed)
+            self.gamepad.push({} if self._paused else for_games)
 
         # The GUI only needs display-rate updates. The RC streams ~300 packets/s;
         # queueing a cross-thread signal for each one floods the event loop and
@@ -253,12 +261,32 @@ class Application:
             # Let go of everything: a game would otherwise keep flying with the
             # last stick position and the last held button.
             self.input_proc.reset()
+            self.assignments.update({})
             self.gamepad.push({})
         if self.window:
             if connected:
                 kind = controllers.identify(self.rc.model_name) or 'other'
                 self.window.controller_found.emit(kind, self.rc.transport)
             self.window.connection_changed.emit(connected, port)
+
+    def _on_app_action(self, name: str):
+        """A control with a function of the app was used. Called from the RC thread."""
+        if name == 'pause':
+            self._set_paused(not self._paused)
+        elif self.window:
+            self.window.profile_step_wanted.emit(1 if name == 'next_profile' else -1)
+
+    def _set_paused(self, paused: bool):
+        self._paused = paused
+        if paused:
+            self.assignments.release()
+        logger.info("Control %s", "paused" if paused else "resumed")
+        if self.window:
+            self.window.paused_changed.emit(paused)
+
+    def _on_app_state(self, state):
+        """Keys go to the window in front, so none while that is our own."""
+        self.assignments.mute(state == Qt.ApplicationState.ApplicationActive)
 
     def _on_error(self, message: str):
         """Called from the RC thread, which has logged the message already."""
@@ -277,6 +305,7 @@ class Application:
         # Reload all components with new settings
         self.input_proc.load_from_config(self.config)
         self.gamepad.load_from_config(self.config)
+        self.assignments.load(self.config['button_mapping'])
         self.rc.set_poll_interval(self.config.get('poll_interval_ms', 5))
         self.rc.set_format_override(self.config.get('rc_model_override'))
         self.rc.set_reconnect_interval(self.config.get('reconnect_interval_s', 2.0))
@@ -312,6 +341,7 @@ class Application:
             self.config_mgr.update({'window': geo})
 
         self.rc.stop()
+        self.assignments.update({})     # no key may stay pressed
         self.gamepad.stop()
         logger.info("Shutdown complete")
 

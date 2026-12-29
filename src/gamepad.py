@@ -12,6 +12,7 @@ import sys
 import time
 
 from src.config_manager import DEFAULT_CONFIG
+from src.input_processor import STICK_DIRECTIONS
 
 # --- Windows backend: vgamepad / ViGEm -------------------------------------
 try:
@@ -62,6 +63,7 @@ XBOX_BUTTONS = {
     'Start': 'XUSB_GAMEPAD_START',
     'LS': 'XUSB_GAMEPAD_LEFT_THUMB',
     'RS': 'XUSB_GAMEPAD_RIGHT_THUMB',
+    'Guide': 'XUSB_GAMEPAD_GUIDE',
     'DPad Up': 'XUSB_GAMEPAD_DPAD_UP',
     'DPad Down': 'XUSB_GAMEPAD_DPAD_DOWN',
     'DPad Left': 'XUSB_GAMEPAD_DPAD_LEFT',
@@ -83,6 +85,7 @@ RC_BUTTON_SOURCES = [
     'hat_right',      # 5-way stick right
     'scroll_up',      # Right dial past threshold, up
     'scroll_down',    # Right dial past threshold, down
+    *STICK_DIRECTIONS,
 ]
 
 
@@ -251,8 +254,15 @@ class VirtualGamepad:
         except Exception as e:
             logger.error("Gamepad push error: %s", e)
 
+    def _pressed(self, processed: dict) -> tuple[set[str], int, int]:
+        """The Xbox buttons to press, and both triggers from 0 to 255."""
+        names = {name for source, name in self.button_map.items() if processed.get(source)}
+        return (names, 255 if 'LT' in names else processed.get('left_trigger', 0),
+                255 if 'RT' in names else processed.get('right_trigger', 0))
+
     def _push_vigem(self, processed: dict):
         """Windows path — ViGEm virtual Xbox 360 controller."""
+        names, left_trigger, right_trigger = self._pressed(processed)
         self._gamepad.left_joystick(
             processed.get('gamepad_left_x', 0),
             processed.get('gamepad_left_y', 0),
@@ -262,10 +272,10 @@ class VirtualGamepad:
             processed.get('gamepad_right_y', 0),
         )
         self._gamepad.left_trigger(
-            max(0, min(255, processed.get('left_trigger', 0)))
+            max(0, min(255, left_trigger))
         )
         self._gamepad.right_trigger(
-            max(0, min(255, processed.get('right_trigger', 0)))
+            max(0, min(255, right_trigger))
         )
 
         # Buttons: release all, then press active ones
@@ -274,22 +284,17 @@ class VirtualGamepad:
             if btn is not None:
                 self._gamepad.release_button(btn)
 
-        for rc_source, xbox_name in self.button_map.items():
-            if processed.get(rc_source, False):
-                btn = get_vigem_button(xbox_name)
-                if btn is not None:
-                    self._gamepad.press_button(btn)
+        for xbox_name in names:
+            btn = get_vigem_button(xbox_name)
+            if btn is not None:
+                self._gamepad.press_button(btn)
 
         self._gamepad.update()
 
     def _push_machid(self, processed: dict):
         """macOS path — one HID input report per update."""
-        buttons = 0
-        for rc_source, xbox_name in self.button_map.items():
-            if processed.get(rc_source, False):
-                bit = BUTTON_BITS.get(xbox_name)
-                if bit is not None:
-                    buttons |= 1 << bit
+        names, left_trigger, right_trigger = self._pressed(processed)
+        buttons = sum(1 << BUTTON_BITS[name] for name in names if name in BUTTON_BITS)
 
         # Up is positive in the app and in XInput, but negative on a HID Y axis
         self._gamepad.send(
@@ -297,8 +302,8 @@ class VirtualGamepad:
             -processed.get('gamepad_left_y', 0),
             processed.get('gamepad_right_x', 0),
             -processed.get('gamepad_right_y', 0),
-            processed.get('left_trigger', 0),
-            processed.get('right_trigger', 0),
+            left_trigger,
+            right_trigger,
             buttons,
         )
 

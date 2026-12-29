@@ -68,7 +68,7 @@ class Processing(unittest.TestCase):
 class Mapping(unittest.TestCase):
     def test_every_target_exists(self):
         self.assertEqual(set(DEFAULT_CONFIG['button_mapping']), set(gamepad.RC_BUTTON_SOURCES))
-        for name in DEFAULT_CONFIG['button_mapping'].values():
+        for name in filter(None, DEFAULT_CONFIG['button_mapping'].values()):
             self.assertIn(name, gamepad.XBOX_BUTTONS)
             self.assertIn(name, gamepad_macos.BUTTON_BITS)
 
