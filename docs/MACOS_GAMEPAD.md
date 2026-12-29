@@ -197,5 +197,13 @@ framework, and there it works (checked with SDL 3.4.2 on macOS 27).
 All eight stick directions and both dials were checked with a real DJI RC
 (RM330) on macOS 27.
 
+**Settings → Gamepad** can turn it into a DualShock 4 (`054C:09CC`) or a DualSense
+(`054C:0CE6`). They use the reports of the USB versions, 64 bytes with 8-bit sticks.
+SDL reads these itself and here a "cable" is right. macOS shows a DualSense to games
+only after it has answered three feature reports (calibration, address, firmware), so
+the bridge answers them. Other Xbox models SDL reads itself (`0B20`, `02FD`) fail like
+`0B13`. The bridge takes the name of the gamepad as its argument and knows these three
+only.
+
 One HID input report is pushed per RC sample, and identical consecutive reports
 are suppressed.

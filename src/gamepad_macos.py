@@ -125,6 +125,43 @@ REPORT_DESCRIPTOR = bytes([
     0xC0,                          # End Collection
 ])
 
+# The PlayStation pads, as they are on a USB cable: SDL reads them itself and takes a
+# virtual pad for one on a cable, which is right here. Sticks have 8 bits only.
+DS4_DESCRIPTOR = bytes([
+    0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31,
+    0x09, 0x32, 0x09, 0x35, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95,
+    0x04, 0x81, 0x02, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07, 0x35, 0x00, 0x46,
+    0x3B, 0x01, 0x65, 0x14, 0x75, 0x04, 0x95, 0x01, 0x81, 0x42, 0x65, 0x00,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x0E, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+    0x95, 0x0E, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x20, 0x75, 0x06, 0x95,
+    0x01, 0x15, 0x00, 0x25, 0x7F, 0x81, 0x02, 0x05, 0x01, 0x09, 0x33, 0x09,
+    0x34, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02,
+    0x06, 0x00, 0xFF, 0x09, 0x21, 0x95, 0x36, 0x81, 0x02, 0x85, 0x05, 0x09,
+    0x22, 0x95, 0x1F, 0x91, 0x02, 0xC0,
+])
+DS5_DESCRIPTOR = bytes([
+    0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31,
+    0x09, 0x32, 0x09, 0x35, 0x09, 0x33, 0x09, 0x34, 0x15, 0x00, 0x26, 0xFF,
+    0x00, 0x75, 0x08, 0x95, 0x06, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x20,
+    0x95, 0x01, 0x81, 0x02, 0x05, 0x01, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07,
+    0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14, 0x75, 0x04, 0x95, 0x01, 0x81,
+    0x42, 0x65, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x0F, 0x15, 0x00, 0x25,
+    0x01, 0x75, 0x01, 0x95, 0x0F, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x21,
+    0x95, 0x0D, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x22, 0x15, 0x00, 0x26,
+    0xFF, 0x00, 0x75, 0x08, 0x95, 0x34, 0x81, 0x02, 0x85, 0x02, 0x09, 0x23,
+    0x95, 0x2F, 0x91, 0x02, 0x85, 0x05, 0x09, 0x33, 0x95, 0x28, 0xB1, 0x02,
+    0x85, 0x09, 0x09, 0x34, 0x95, 0x13, 0xB1, 0x02, 0x85, 0x20, 0x09, 0x26,
+    0x95, 0x3F, 0xB1, 0x02, 0xC0,
+])
+PLAYSTATION_REPORT_SIZE = 64
+
+# kind (a key of pads.PADS): vendor ID, product ID, descriptor
+MODELS = {
+    'xbox': (VENDOR_ID, PRODUCT_ID, REPORT_DESCRIPTOR),
+    'ds4': (0x054C, 0x09CC, DS4_DESCRIPTOR),
+    'ds5': (0x054C, 0x0CE6, DS5_DESCRIPTOR),
+}
+
 # Report: id, 4 stick axes, 2 triggers, D-pad hat, 15 buttons, Share button
 _REPORT_FORMAT = "<BHHHHHHBHB"
 REPORT_SIZE = struct.calcsize(_REPORT_FORMAT)
@@ -144,14 +181,43 @@ _HAT = {(0, 0): 0, (0, -1): 1, (1, -1): 2, (1, 0): 3, (1, 1): 4,
         (0, 1): 5, (-1, 1): 6, (-1, 0): 7, (-1, -1): 8}
 
 
+# Bits of the PlayStation report, counted from the four bits of the D-pad on
+_PLAYSTATION_BITS = {'X': 4, 'A': 5, 'B': 6, 'Y': 7, 'LB': 8, 'RB': 9, 'Back': 12, 'Start': 13,
+                     'LS': 14, 'RS': 15, 'Guide': 16}
+
+
+def pack_playstation(kind: str, lx: int, ly: int, rx: int, ry: int,
+                     left_trigger: int, right_trigger: int, buttons: int) -> bytes:
+    """One input report of a DualShock 4 or DualSense on a cable; ranges as in pack_report()."""
+    sticks = [max(0, min(255, (int(v) + 32768) >> 8)) for v in (lx, ly, rx, ry)]
+    triggers = [max(0, min(255, int(v))) for v in (left_trigger, right_trigger)]
+    up, down, left, right = (buttons >> bit & 1 for bit in range(16, 20))
+    bits = (_HAT[right - left, down - up] - 1) & 15 if right != left or down != up else 8
+    bits |= sum(1 << bit for name, bit in _PLAYSTATION_BITS.items() if buttons >> BUTTON_BITS[name] & 1)
+    bits |= (triggers[0] > 0) << 10 | (triggers[1] > 0) << 11      # L2 and R2 are buttons as well
+    pressed, report = bits.to_bytes(3, 'little'), bytearray(PLAYSTATION_REPORT_SIZE)
+    if kind == 'ds4':
+        report[:10] = bytes([1, *sticks, *pressed, *triggers])
+        report[30] = 0x1B               # on a cable, battery full
+        report[35] = report[39] = 0x80  # no finger on the touchpad
+    else:
+        report[:11] = bytes([1, *sticks, *triggers, 0, *pressed])
+        report[33] = report[37] = 0x80
+        report[53] = 0x2A               # battery full
+    return bytes(report)
+
+
 def pack_report(lx: int, ly: int, rx: int, ry: int,
-                left_trigger: int, right_trigger: int, buttons: int) -> bytes:
+                left_trigger: int, right_trigger: int, buttons: int, kind: str = 'xbox') -> bytes:
     """
     Build one input report.
 
     Axes are signed 16-bit (-32768..32767), triggers 0..255, buttons a mask
     indexed by BUTTON_BITS.
     """
+    if kind != 'xbox':
+        return pack_playstation(kind, lx, ly, rx, ry, left_trigger, right_trigger, buttons)
+
     def axis(v):
         return max(-32768, min(32767, int(v))) + 32768
 
@@ -234,7 +300,8 @@ class _CoreFoundation:
 class MacVirtualGamepad:
     """Virtual HID gamepad published through IOHIDUserDevice."""
 
-    def __init__(self, product: str = "DJI RC Virtual Gamepad"):
+    def __init__(self, kind: str = 'xbox', product: str = "DJI RC Virtual Gamepad"):
+        self._kind = kind
         self._cf: _CoreFoundation | None = None
         self._device = None
         self._product = product
@@ -249,11 +316,14 @@ class MacVirtualGamepad:
         if not MACOS_AVAILABLE:
             raise RuntimeError("MacVirtualGamepad is only usable on macOS")
 
+        if self._kind == 'ds5':     # macOS asks it for reports, which only the bridge answers
+            raise RuntimeError("The DualSense needs the bridge")
+        vendor_id, product_id, descriptor = MODELS[self._kind]
         self._cf = _CoreFoundation()
         properties = self._cf.dictionary({
-            "ReportDescriptor": REPORT_DESCRIPTOR,
-            "VendorID": VENDOR_ID,
-            "ProductID": PRODUCT_ID,
+            "ReportDescriptor": descriptor,
+            "VendorID": vendor_id,
+            "ProductID": product_id,
             "Product": self._product,
             "Manufacturer": "deviver",
             # Of two pads with one serial, GameController drops both when either goes
@@ -302,7 +372,7 @@ class MacVirtualGamepad:
         if not self._device:
             return
 
-        report = pack_report(lx, ly, rx, ry, left_trigger, right_trigger, buttons)
+        report = pack_report(lx, ly, rx, ry, left_trigger, right_trigger, buttons, self._kind)
         # Skip identical reports — the RC polls far faster than anything reads
         if report == self._last_report:
             return
@@ -419,7 +489,8 @@ class BridgeGamepad:
     interchangeable from the manager's point of view.
     """
 
-    def __init__(self, binary: str | None = None):
+    def __init__(self, binary: str | None = None, kind: str = 'xbox'):
+        self._kind = kind
         self._binary = binary or find_bridge_binary()
         self._proc: subprocess.Popen | None = None
         self._last_report: bytes | None = None
@@ -438,7 +509,7 @@ class BridgeGamepad:
             )
 
         self._proc = subprocess.Popen(
-            [self._binary],
+            [self._binary, self._kind],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, bufsize=0,
         )
@@ -483,7 +554,7 @@ class BridgeGamepad:
         if not self.is_open:
             return
 
-        report = pack_report(lx, ly, rx, ry, left_trigger, right_trigger, buttons)
+        report = pack_report(lx, ly, rx, ry, left_trigger, right_trigger, buttons, self._kind)
         if report == self._last_report:
             return
         self._last_report = report

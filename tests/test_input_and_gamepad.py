@@ -93,7 +93,7 @@ class Mapping(unittest.TestCase):
         bridge.open.side_effect = RuntimeError('REFUSED')
         with mock.patch.multiple(gamepad, BACKEND='machid', GAMEPAD_AVAILABLE=True,
                                  MacVirtualGamepad=mock.Mock(side_effect=RuntimeError),
-                                 BridgeGamepad=lambda: bridge, find_bridge_binary=lambda: 'bridge',
+                                 BridgeGamepad=lambda kind: bridge, find_bridge_binary=lambda: 'bridge',
                                  input_control_allowed=mock.Mock(return_value=False),
                                  ask_for_input_control=mock.Mock()):
             pad = gamepad.VirtualGamepad()
@@ -129,6 +129,107 @@ class Mapping(unittest.TestCase):
         self.assertEqual({c.args[0] for c in device.release_button.call_args_list},
                          set(gamepad.XBOX_BUTTONS.values()))
         device.update.assert_called_once_with()
+
+
+def bits_of(report, kind):
+    first = 5 if kind == 'ds4' else 8
+    return int.from_bytes(report[first:first + 3], 'little')
+
+
+class PlayStation(unittest.TestCase):
+    # What a real one sends for each button: bit number after the start of the D-pad
+    BITS = {'X': 4, 'A': 5, 'B': 6, 'Y': 7, 'LB': 8, 'RB': 9, 'Back': 12, 'Start': 13, 'LS': 14, 'RS': 15,
+            'Guide': 16}
+
+    def test_descriptors_describe_the_report(self):
+        for kind in ('ds4', 'ds5'):
+            data, i, size, count, bits = gamepad_macos.MODELS[kind][2], 0, 0, 0, 0
+            while i < len(data):
+                prefix, length = data[i], (0, 1, 2, 4)[data[i] & 3]
+                value = int.from_bytes(data[i + 1:i + 1 + length], 'little')
+                size = value if prefix == 0x75 else size
+                count = value if prefix == 0x95 else count
+                bits += size * count if prefix in (0x81, ) else 0
+                i += 1 + length
+            self.assertEqual(1 + bits // 8, gamepad_macos.PLAYSTATION_REPORT_SIZE)
+
+    def test_macos_reports(self):
+        def report(kind, *names, sticks=(0, 0, 0, 0), triggers=(0, 0)):
+            mask = sum(1 << gamepad_macos.BUTTON_BITS[name] for name in names)
+            result = gamepad_macos.pack_report(*sticks, *triggers, mask, kind)
+            self.assertEqual((len(result), result[0]), (64, 1))
+            return result
+        for kind in ('ds4', 'ds5'):
+            self.assertEqual(bits_of(report(kind), kind), 8)
+            for name, bit in self.BITS.items():
+                self.assertEqual(bits_of(report(kind, name), kind), 8 | 1 << bit, name)
+            for names, hat in ((('DPad Up',), 0), (('DPad Right', 'DPad Down'), 3), (('DPad Left',), 6),
+                               (('DPad Left', 'DPad Up'), 7), (('DPad Left', 'DPad Right'), 8)):
+                self.assertEqual(bits_of(report(kind, *names), kind), hat)
+            self.assertEqual(report(kind)[1:5], bytes([128] * 4))
+            self.assertEqual(report(kind, sticks=(40000, -40000, 16384, -32767))[1:5], bytes([255, 0, 192, 0]))
+            full = report(kind, triggers=(255, 40))
+            self.assertEqual(bits_of(full, kind), 8 | 3 << 10)
+            self.assertEqual(tuple(full[8:10] if kind == 'ds4' else full[5:7]), (255, 40))
+
+    def test_windows_with_the_real_package(self):
+        """vgamepad's own DualShock 4, all of it but the driver."""
+        import importlib.util
+        found = importlib.util.find_spec('vgamepad')
+        if not found:
+            self.skipTest('vgamepad is not installed')
+        spec = importlib.util.spec_from_file_location(
+            'vgamepad_api', os.path.join(os.path.dirname(found.origin), 'api.py'))
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+        sent = []
+        made = type('Made', (api.VDS4Gamepad,), {'update': lambda pad: sent.append(
+            (pad.report.bThumbLX, pad.report.bThumbLY, pad.report.bThumbRX, pad.report.bThumbRY,
+             pad.report.bTriggerL, pad.report.bTriggerR, pad.report.wButtons | pad.report.bSpecial << 16))})
+        made.__abstractmethods__ = frozenset()
+        api.VDS4Gamepad = made
+        with mock.patch.multiple(gamepad, vg=api, BACKEND='vigem', GAMEPAD_AVAILABLE=True, create=True), \
+                mock.patch.object(gamepad.time, 'sleep'):
+            pad = gamepad.VirtualGamepad()
+            pad.load_from_config({'gamepad_type': 'ds4', 'button_mapping': {'photo': 'LT', 'video': 'DPad Left'}})
+            self.assertTrue(pad.initialize())
+            self.assertIsInstance(pad._gamepad, made)
+            pad.push(InputProcessor().process(raw(left_v=1684, right_h=364) | {'photo': True, 'video': True}))
+            self.assertEqual(sent[-1], (128, 0, 0, 128, 255, 0, 6 | 1 << 10))
+            pad.push({})
+            self.assertEqual(sent[-1], (128, 128, 128, 128, 0, 0, 8))
+            for name, bit in self.BITS.items():
+                pad.button_map = {'photo': name}
+                pad.push({'photo': True})
+                self.assertEqual(sent[-1][-1], 8 | 1 << bit, name)
+
+    def test_other_kind_replaces_the_gamepad(self):
+        made = []
+
+        def make(binary=None, kind='xbox'):
+            made.append(mock.Mock(kind=kind))
+            return made[-1]
+        with mock.patch.multiple(gamepad, BACKEND='machid', GAMEPAD_AVAILABLE=True,
+                                 MacVirtualGamepad=mock.Mock(side_effect=RuntimeError),
+                                 BridgeGamepad=make, find_bridge_binary=lambda: 'bridge'), \
+                mock.patch.object(gamepad.pads, 'available', lambda: ['xbox', 'ds4', 'ds5']):
+            pad = gamepad.VirtualGamepad()
+            pad.load_from_config({'gamepad_type': 'ds4'})
+            self.assertFalse(pad.switch_kind())         # not started yet
+            pad.initialize()
+            self.assertFalse(pad.switch_kind())
+            pad.load_from_config({'gamepad_type': 'ds5'})
+            self.assertTrue(pad.switch_kind())
+            made[0].close.assert_called_once_with()
+            self.assertEqual([one.kind for one in made], ['ds4', 'ds5'])
+            pad.push({})
+            made[1].send.assert_called_once()
+            pad.load_from_config({'gamepad_type': 'nonsense'})
+            self.assertEqual(pad.kind, 'xbox')
+
+    def test_windows_has_no_dualsense(self):
+        with mock.patch.object(gamepad.pads.sys, 'platform', 'win32'):
+            self.assertEqual(gamepad.pads.from_config({'gamepad_type': 'ds5'}), 'xbox')
 
 
 @unittest.skipIf(sys.platform == 'win32', 'the bridge is a macOS program')
@@ -201,13 +302,14 @@ class HidReport(unittest.TestCase):
                             'xcode', 'DJIRCBridge', 'Bridge.swift')
         with open(path, encoding='utf-8') as f:
             source = f.read()
-        table = source.split('let reportDescriptor: [UInt8] = [')[1].split('\n]')[0]
-        code = ' '.join(line.split('//')[0] for line in table.splitlines())
-        self.assertEqual(bytes(int(x, 16) for x in re.findall(r'0x[0-9A-F]{2}', code)),
-                         gamepad_macos.REPORT_DESCRIPTOR)
+        for kind, table in (('xbox', 'reportDescriptor'), ('ds4', 'ds4Descriptor'), ('ds5', 'ds5Descriptor')):
+            vendor_id, product_id, descriptor = gamepad_macos.MODELS[kind]
+            text = source.split(f'let {table}: [UInt8] = [')[1].split('\n]')[0]
+            code = ' '.join(line.split('//')[0] for line in text.splitlines())
+            self.assertEqual(bytes(int(x, 16) for x in re.findall(r'0x[0-9A-F]{2}', code)), descriptor)
+            self.assertIn(f'"{kind}": Model(vendorID: 0x{vendor_id:04X}, productID: 0x{product_id:04X},', source)
         self.assertIn(f'let reportSize = {gamepad_macos.REPORT_SIZE}\n', source)
-        self.assertIn(f'vendorID: 0x{gamepad_macos.VENDOR_ID:04X}', source)
-        self.assertIn(f'productID: 0x{gamepad_macos.PRODUCT_ID:04X}', source)
+        self.assertEqual(source.count(f'reportSize: {gamepad_macos.PLAYSTATION_REPORT_SIZE})'), 2)
 
 
 if __name__ == '__main__':

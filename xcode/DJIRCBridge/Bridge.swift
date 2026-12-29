@@ -7,11 +7,14 @@
 //  is embedded in an app bundle — which is why this is a separate Xcode target
 //  rather than something the Python app does itself.
 //
-//  Protocol: 17-byte HID input reports arrive on stdin, back to back, and are
+//  Protocol: HID input reports (17 bytes for xbox, 64 for the others) arrive on stdin, back to back, and are
 //  forwarded to the virtual device untouched. Status lines go to stdout so the
 //  parent can tell whether the device came up.
 //
-//  Report layout (little-endian), matching src/gamepad_macos.py:
+//  The first argument names the gamepad: xbox (default), ds4 or ds5. Only these:
+//  any program can start this one, and it must not become its keyboard.
+//
+//  Report layout of xbox (little-endian), matching src/gamepad_macos.py:
 //      u8  report id (always 1)
 //      u16 left x, left y, right x, right y    sticks, 0...65535, down is 65535
 //      u16 left, right                         triggers, 0...1023
@@ -122,7 +125,82 @@ let reportDescriptor: [UInt8] = [
     0xC0,                          // End Collection
 ]
 
-/// The device never asks us for anything, but activate() requires a delegate.
+/// DualShock 4 and DualSense on a USB cable; DS4_DESCRIPTOR and DS5_DESCRIPTOR
+/// in src/gamepad_macos.py.
+let ds4Descriptor: [UInt8] = [
+    0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31,
+    0x09, 0x32, 0x09, 0x35, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95,
+    0x04, 0x81, 0x02, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07, 0x35, 0x00, 0x46,
+    0x3B, 0x01, 0x65, 0x14, 0x75, 0x04, 0x95, 0x01, 0x81, 0x42, 0x65, 0x00,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x0E, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+    0x95, 0x0E, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x20, 0x75, 0x06, 0x95,
+    0x01, 0x15, 0x00, 0x25, 0x7F, 0x81, 0x02, 0x05, 0x01, 0x09, 0x33, 0x09,
+    0x34, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02,
+    0x06, 0x00, 0xFF, 0x09, 0x21, 0x95, 0x36, 0x81, 0x02, 0x85, 0x05, 0x09,
+    0x22, 0x95, 0x1F, 0x91, 0x02, 0xC0,
+]
+
+let ds5Descriptor: [UInt8] = [
+    0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31,
+    0x09, 0x32, 0x09, 0x35, 0x09, 0x33, 0x09, 0x34, 0x15, 0x00, 0x26, 0xFF,
+    0x00, 0x75, 0x08, 0x95, 0x06, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x20,
+    0x95, 0x01, 0x81, 0x02, 0x05, 0x01, 0x09, 0x39, 0x15, 0x00, 0x25, 0x07,
+    0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14, 0x75, 0x04, 0x95, 0x01, 0x81,
+    0x42, 0x65, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x0F, 0x15, 0x00, 0x25,
+    0x01, 0x75, 0x01, 0x95, 0x0F, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x21,
+    0x95, 0x0D, 0x81, 0x02, 0x06, 0x00, 0xFF, 0x09, 0x22, 0x15, 0x00, 0x26,
+    0xFF, 0x00, 0x75, 0x08, 0x95, 0x34, 0x81, 0x02, 0x85, 0x02, 0x09, 0x23,
+    0x95, 0x2F, 0x91, 0x02, 0x85, 0x05, 0x09, 0x33, 0x95, 0x28, 0xB1, 0x02,
+    0x85, 0x09, 0x09, 0x34, 0x95, 0x13, 0xB1, 0x02, 0x85, 0x20, 0x09, 0x26,
+    0x95, 0x3F, 0xB1, 0x02, 0xC0,
+]
+
+struct Model {
+    let vendorID: UInt32
+    let productID: UInt32
+    let versionNumber: UInt64
+    let descriptor: [UInt8]
+    let reportSize: Int
+}
+
+let models = [
+    // why this product: PRODUCT_ID in src/gamepad_macos.py
+    "xbox": Model(vendorID: 0x045E, productID: 0x0B23, versionNumber: 0x0500,
+                  descriptor: reportDescriptor, reportSize: reportSize),
+    "ds4": Model(vendorID: 0x054C, productID: 0x09CC, versionNumber: 0x0100,
+                 descriptor: ds4Descriptor, reportSize: 64),
+    "ds5": Model(vendorID: 0x054C, productID: 0x0CE6, versionNumber: 0x0100,
+                 descriptor: ds5Descriptor, reportSize: 64),
+]
+
+/// What a DualSense says about itself. macOS asks before it shows one to games.
+func dualSenseFeature(_ id: UInt8) -> [UInt8]? {
+    switch id {
+    case 0x05:      // calibration of the motion sensors, which we do not have
+        let values: [Int16] = [0, 0, 0, 8839, -8821, 8907, -8879, 8876, -8855,
+                               540, 540, 8354, -8027, 8176, -8212, 8099, -8286]
+        let bytes = values.flatMap { value -> [UInt8] in
+            let bits = UInt16(bitPattern: value)
+            return [UInt8(bits & 0xFF), UInt8(bits >> 8)]
+        }
+        return [id] + bytes + [UInt8](repeating: 0, count: 41 - 1 - bytes.count)
+    case 0x09:      // address: ours alone, so that two of them are told apart
+        let pid = UInt32(getpid())
+        let address = [UInt8(pid & 0xFF), UInt8(pid >> 8 & 0xFF), UInt8(pid >> 16 & 0xFF), 0x52, 0x44, 0x02]
+        return [id] + address + [UInt8](repeating: 0, count: 20 - 1 - address.count)
+    case 0x20:      // firmware
+        var report = [id] + Array("Jun 19 202314:47:34".utf8)
+        report += [UInt8](repeating: 0, count: 64 - report.count)
+        report[29] = 1
+        report[44] = 0x20
+        report[45] = 2
+        return report
+    default:
+        return nil
+    }
+}
+
+/// Vibration and lights are accepted and ignored.
 struct BridgeDelegate: HIDVirtualDeviceDelegate {
     func hidVirtualDevice(
         _ device: HIDVirtualDevice,
@@ -137,7 +215,8 @@ struct BridgeDelegate: HIDVirtualDeviceDelegate {
         id: HIDReportID?,
         maxSize: Int
     ) async throws -> Data {
-        Data()
+        guard let id, let report = dualSenseFeature(id.rawValue) else { return Data() }
+        return Data(report)
     }
 }
 
@@ -157,13 +236,19 @@ struct Bridge {
             fail("REFUSED requires macOS 15 or later")
         }
 
+        let name = CommandLine.arguments.dropFirst().first ?? "xbox"
+        guard let model = models[name] else {
+            fail("REFUSED there is no gamepad called \(name)")
+        }
+        let reportSize = model.reportSize
+
         let properties = HIDVirtualDevice.Properties(
-            descriptor: Data(reportDescriptor),
-            vendorID: 0x045E,
-            productID: 0x0B23,    // why this model: PRODUCT_ID in src/gamepad_macos.py
+            descriptor: Data(model.descriptor),
+            vendorID: model.vendorID,
+            productID: model.productID,
             product: "DJI RC Virtual Gamepad",
             manufacturer: "deviver",
-            versionNumber: 0x0500,
+            versionNumber: model.versionNumber,
             // Of two pads with one serial, GameController drops both when either goes
             serialNumber: "DJIRCEMU-\(getpid())"
         )

@@ -156,7 +156,7 @@ class Panel(unittest.TestCase):
         self.assertLessEqual({
             'expo', 'rate', 'deadzone', 'smoothing', 'inverted', 'segment_v', 'segment_h',
             *RC_BUTTON_SOURCES, *DEFAULT_CONFIG['axis_mapping'], *DEFAULT_CONFIG['trigger_mapping'],
-            'segment_1', 'segment_2', 'segment_3', 'segment_4', 'camera_button_threshold', 'stick_button_threshold',
+            'segment_1', 'segment_2', 'segment_3', 'segment_4', 'camera_button_threshold', 'stick_button_threshold', 'segment_xbox', 'segment_ds4',
             'auto_connect', 'reconnect_interval_s', 'poll_interval_ms', 'rc_model_override',
             'product_id', 'controller_model', 'profile', 'new_profile', 'segment_dark', 'detailed_log'}, found)
 

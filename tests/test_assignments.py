@@ -282,6 +282,18 @@ class Choosing(unittest.TestCase):
         labels = control_labels(panel.config)
         self.assertEqual((labels['left_stick'], labels['left_dial']), ("Xbox left stick and W", "Mute and B"))
 
+    def test_names_follow_the_gamepad(self):
+        from src.gui.settings_panel import control_labels
+        panel = self.panel('gamepad')
+        panel.fields['segment_ds4'].click()
+        labels = control_labels(panel.config)
+        self.assertEqual((labels['left_stick'], labels['left_dial']), ("DualShock 4 left stick", "Triangle and Circle"))
+        panel.show_page('buttons')
+        self.assertEqual(panel.fields['camera_up'].currentText(), "Triangle")
+        panel.show_page('gamepad')
+        panel.reset_page()
+        self.assertEqual(panel.config, DEFAULT_CONFIG)
+
     def test_reset_keeps_the_other_page(self):
         panel = self.panel('buttons')
         self.choose(panel, 'camera_up', 'mouse:left')

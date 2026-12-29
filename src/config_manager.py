@@ -66,6 +66,7 @@ DEFAULT_CONFIG = {
         "right_stick_left": "",
         "right_stick_right": "",
     },
+    "gamepad_type": "xbox",             # what games see, a key of pads.PADS
     "camera_button_threshold": 0.8,     # turn of a dial that counts as a press
     "stick_button_threshold": 0.6,      # the same for a stick
     "profiles": {},                     # name -> config snapshot
@@ -143,7 +144,8 @@ def _repaired(value, default):
 
 # What a profile remembers. The rest belongs to the computer, not to a game.
 PROFILE_KEYS = ('axes', 'smoothing', 'axis_mapping', 'button_mapping',
-                'trigger_mapping', 'camera_button_threshold', 'stick_button_threshold')
+                'trigger_mapping', 'camera_button_threshold', 'stick_button_threshold',
+                'gamepad_type')
 
 
 def profile_snapshot(config: dict) -> dict:

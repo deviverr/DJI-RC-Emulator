@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from src import controllers
+from src import controllers, pads
 from src.adb_transport import UNAUTHORIZED_HELP, adb_install_hint, is_adb_available
 from src.assignments import action_name
 from src.config_manager import DEFAULT_CONFIG
@@ -384,7 +384,7 @@ class MainWindow(QMainWindow):
                  lambda: self.pause_wanted.emit(False)),))
         elif connected and self._gamepad[0] == 'ready':
             screen.show_message(
-                "Ready to play", "Games see an Xbox controller", self._stats, bars=True,
+                "Ready to play", f"Games see {pads.PADS[pads.from_config(self._config)].title}", self._stats, bars=True,
                 problems=tuple(problems))
         elif connected:
             screen.show_message(f"Connected. {steps} left", "Games cannot see the controller yet.",
@@ -442,11 +442,11 @@ class MainWindow(QMainWindow):
         unexpected = {source for source in BUTTON_NAMES if data.get(source)} - self._panel.sources()
         if unexpected and self._panel.add_seen(unexpected):
             self._show_config()     # it does arrive, so it can be set up
-        mapping = self._config['button_mapping']
-        pressed = [f"{name}: {action_name(mapping.get(source) or '') or 'nothing'}"
+        mapping, kind = self._config['button_mapping'], pads.from_config(self._config)
+        pressed = [f"{name}: {action_name(mapping.get(source) or '', kind) or 'nothing'}"
                    for source, name in (BUTTON_NAMES | STICK_NAMES).items()
                    if data.get(source) and (source in BUTTON_NAMES or mapping.get(source))]
-        for key, name in (('left_trigger', "LT"), ('right_trigger', "RT")):
+        for key, name in (('left_trigger', action_name('LT', kind)), ('right_trigger', action_name('RT', kind))):
             if data.get(key):
                 pressed.append(f"{name} {data[key] / 255:.0%}")
         line = self._view.screen.pressed
@@ -662,7 +662,7 @@ class MainWindow(QMainWindow):
         else:
             QDesktopServices.openUrl(QUrl(VIGEM_URL))
         self._message("Install ViGEmBus", "Restart the app when the driver is installed.",
-                      f"ViGEmBus makes the Xbox controller that games see. Its page:\n{VIGEM_URL}")
+                      f"ViGEmBus makes the gamepad that games see. Its page:\n{VIGEM_URL}")
 
     def _show_about(self):
         self._message(

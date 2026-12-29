@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from src import keys
+from src import keys, pads
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,6 @@ MEDIA = {'volume_up': "Volume up", 'volume_down': "Volume down", 'mute': "Mute",
          'play': "Play or pause", 'next': "Next track", 'previous': "Previous track"}
 APP = {'next_profile': "Next profile", 'previous_profile': "Previous profile",
        'pause': "Pause control"}
-XBOX_NAMES = {'LT': "LT, fully pressed", 'RT': "RT, fully pressed", 'Guide': "Guide (Xbox button)"}
 
 _MOVES = {'mouse:move_up': (0, -1), 'mouse:move_down': (0, 1),
           'mouse:move_left': (-1, 0), 'mouse:move_right': (1, 0)}
@@ -40,11 +39,11 @@ REPEAT_AFTER, REPEAT_EVERY = 0.35, 0.09     # seconds
 TICK = 0.008
 
 
-def action_name(action: str) -> str:
-    """The assignment as the user reads it; "" for nothing."""
+def action_name(action: str, pad: str = 'xbox') -> str:
+    """The assignment as the user reads it; "" for nothing. pad: a key of pads.PADS."""
     kind, _, name = action.partition(':')
     if not name:
-        return action
+        return pads.button_name(action, pad)
     if kind == 'key':
         mac = sys.platform == 'darwin'
         shown = {'Cmd': "Cmd" if mac else "Win", 'Alt': "Option" if mac else "Alt",
