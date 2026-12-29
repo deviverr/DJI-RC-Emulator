@@ -333,9 +333,13 @@ class SettingsPanel(QWidget):
                                 tip="How far a dial has to turn before it presses its button")
                 row.value_changed.connect(lambda value: self._change('camera_button_threshold', value))
                 self.fields['camera_button_threshold'] = self._add(row)
-        if not controllers.has_screen(kind):
-            self._note("This controller sends its sticks and its dial to the computer, but no buttons.", 18)
-        elif transport in ('usb', 'serial') and 'photo' not in sources:
+        if sources - {*controllers.LEFT_DIAL, *controllers.RIGHT_DIAL}:
+            return
+        if not controllers.has_buttons(kind):
+            self._note("This controller sends its sticks and dials to the computer, but no buttons."
+                       if 'scroll_up' in sources else
+                       "This controller sends its sticks and its dial to the computer, but no buttons.", 18)
+        else:
             self._note("The buttons of this controller reach the computer only with USB debugging.", 18)
             self.fields['buttons_help'] = self._button("Show how", self.buttons_help_wanted.emit)
             self._add(self.fields['buttons_help'], 6)

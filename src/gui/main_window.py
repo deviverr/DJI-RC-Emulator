@@ -303,13 +303,17 @@ class MainWindow(QMainWindow):
         """Everything that is missing: (title, detail, button, callback)."""
         found = []
         state, detail = self._gamepad
+        kind, _ = controllers.from_config(self._config)
         if self._problem == 'driver' and not self._is_connected:
             found.append(("Let this computer read the sticks",
                           "The controller needs one more setup step" if sys.platform == 'win32'
                           else "Another app is using the controller", "Show how", self._show_device_help))
-        elif self._problem == 'adb_auth':
-            found.append(("Let this computer read the buttons" if self._is_connected else
-                          "Let this computer read the controller",
+        # The DJI RC gains nothing: its sticks are live over USB, and it has no
+        # buttons to read either way
+        elif self._problem == 'adb_auth' and not (self._is_connected and kind == 'rc'):
+            found.append(("Let this computer read the controller" if not self._is_connected else
+                          "Let this computer read the buttons" if controllers.has_buttons(kind) else
+                          "Get faster sticks",
                           "Allow USB debugging on the controller's screen", "Show how",
                           self._show_device_help))
         if state == 'missing':

@@ -151,6 +151,18 @@ class Window(unittest.TestCase):
         window._update_connection(True, 'ADB:DJI RC')
         self.assertFalse(window._view.screen.rows)
 
+    def test_debugging_is_asked_for_only_where_it_helps(self):
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        window._show_devices([{'type': 'adb', 'description': 'x', 'serial': '1', 'needs_auth': True}])
+        for kind, title in (('rc', None), ('rc2', "Get faster sticks"),
+                            ('rc_pro', "Let this computer read the buttons")):
+            window._set_controller(kind, 'usb')
+            window._update_connection(True, 'USB:x')
+            window._problem = 'adb_auth'
+            self.assertEqual([row[0] for row in window._problems() if 'debugging' in row[1]],
+                             [title] if title else [])
+
     def test_device_chosen_while_searching_is_used(self):
         window = self.window()
         self.wait_for(lambda: not window._scan_running)
@@ -333,6 +345,7 @@ class Window(unittest.TestCase):
         window.settings_changed.connect(app._apply_settings)
         window.open_settings('left_stick')
         window._panel.fields['expo'].slider.setValue(40)
+        window._set_controller('rc_pro', 'adb')
         window.open_settings('buttons')
         choice = window._panel.fields['video']
         choice.setCurrentIndex(choice.findData('RS'))

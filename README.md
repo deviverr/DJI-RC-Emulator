@@ -47,9 +47,9 @@ them to games as an Xbox controller.
   their own, chosen by itself when you plug one in (or by you under Settings →
   Connection)
 - **6 channels** — 4 stick axes and both dials
-- **Buttons** — photo, video, 5-way stick, side buttons and both dials as Xbox
-  buttons. The app lists only those your controller really sends, see
-  [Buttons](#buttons)
+- **Dials and buttons** — the dials press Xbox buttons on every controller. The
+  buttons themselves can be read only on an RC Pro; the app lists just what your
+  controller really sends, see [Buttons](#buttons)
 - **Triggers** — a stick or dial as LT or RT
 - **Curves** — expo, rate, dead zone and smoothing for every axis, with a live point
   on the curve; invert
@@ -190,9 +190,10 @@ Buttons can only be mapped if the controller reports them:
 
 | Connection | What reaches the app |
 |------------|----------------------|
-| ADB, RC Pro (measured on an RC Pro Enterprise) | photo, video, 5-way stick, both small side buttons, both dials |
-| ADB, other controllers with a screen | photo, video, both dials |
-| USB (measured on an RM330) | both dials |
+| RC Pro over ADB (measured on an RC Pro Enterprise) | photo, video, 5-way stick, both small side buttons, both dials |
+| RC Pro over USB | both dials |
+| DJI RC (measured on an RM330) | both dials. The photo and video buttons do not reach the computer |
+| RC 2, RC Pro 2 | both dials (not measured) |
 | RC-N1, N2, N3 | the dial |
 
 The app shows only what arrives over the connection in use. C1, C2, Fn, Pause and
@@ -206,7 +207,7 @@ appears in the settings as soon as you press it.
 
 | Controller | Status |
 |-----------|--------|
-| DJI RC (RM330) | ✅ Tested with the real controller: 1.1 on Windows, sticks and dials with the virtual gamepad on macOS 27. No buttons over plain USB |
+| DJI RC (RM330) | ✅ Tested with the real controller: 1.1 on Windows, sticks and dials with the virtual gamepad on macOS 27. Its buttons do not reach the computer |
 | DJI RC-N1 | Should work (same protocol) |
 | DJI RC 231 (Mavic 3) | Should work (same protocol) |
 | DJI RC-N2, RC-N3 | Should work (same protocol) |
