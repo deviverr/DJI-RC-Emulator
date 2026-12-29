@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from src import controllers
 from src.adb_transport import UNAUTHORIZED_HELP, adb_install_hint, is_adb_available
 from src.config_manager import DEFAULT_CONFIG
 from src.gui import controls, theme
@@ -50,6 +51,7 @@ class MainWindow(QMainWindow):
     # Signals for thread-safe UI updates
     stick_data_received = Signal(dict)
     connection_changed = Signal(bool, str)
+    controller_found = Signal(str, str)     # kind and transport, see controllers.py
     error_received = Signal(str)
     devices_scanned = Signal(list, bool)
 
@@ -76,7 +78,8 @@ class MainWindow(QMainWindow):
         self.on_connect_clicked = None
         self.on_disconnect_clicked = None
 
-        for path in (os.path.join(folder, name) for folder in app_folders()
+        # macOS shows the icon of the app itself
+        for path in (os.path.join(folder, name) for folder in app_folders() if sys.platform != 'darwin'
                      for name in ("DJI_RC_Icon_12x12.png", "icon.ico")):
             if os.path.exists(path) and not QIcon(path).isNull():
                 self.setWindowIcon(QIcon(path))
@@ -88,6 +91,7 @@ class MainWindow(QMainWindow):
 
         self.stick_data_received.connect(self._queue_stick_data)
         self.connection_changed.connect(self._update_connection)
+        self.controller_found.connect(self._set_controller)
         self.error_received.connect(self._show_error)
         self.devices_scanned.connect(self._on_devices_scanned)
 
@@ -118,6 +122,7 @@ class MainWindow(QMainWindow):
         self._panel.guide_wanted.connect(self.guide_wanted)
         self._panel.about_wanted.connect(self._show_about)
         self._panel.log_wanted.connect(self.open_log)
+        self._panel.buttons_help_wanted.connect(self._show_buttons_help)
         self._log = LogView()
         self._log.detailed_changed.connect(self._set_detailed_log)
 
@@ -206,10 +211,23 @@ class MainWindow(QMainWindow):
         self._refresh()
 
     def _show_config(self):
+        self._view.set_controller(controllers.from_config(self._config)[0], self._panel.sources())
         self._view.set_labels(control_labels(self._config))
         self._profile_btn.setText(f"Profile: {self._config['active_profile']}".replace('&', '&&'))
         self._fill_profile_menu()
         self._log.detailed.setChecked(self._config['detailed_log'])
+
+    @Slot(str, str)
+    def _set_controller(self, kind: str, transport: str):
+        """Show another controller, and remember it for the next start."""
+        found = {'kind': kind, 'transport': transport}
+        if found == self._config['last_controller']:
+            return
+        self._panel.seen.clear()
+        self._panel.set_config({**self._panel.config, 'last_controller': found})
+        self._config['last_controller'] = found
+        self._show_config()
+        self.settings_changed.emit({'last_controller': found})
 
     def _settings_edited(self, changes: dict):
         self.settings_changed.emit(changes)
@@ -388,6 +406,10 @@ class MainWindow(QMainWindow):
     def _show_sample(self, data: dict):
         self._view.show_sample(data)
         self._panel.show_sample(data)
+        unexpected = {source for source in BUTTON_NAMES if data.get(source)} - self._panel.sources()
+        if unexpected:              # it does arrive, so it can be set up
+            self._panel.seen |= unexpected
+            self._show_config()
         mapping = self._config['button_mapping']
         pressed = [f"{name}: {mapping.get(source) or 'nothing'}"
                    for source, name in BUTTON_NAMES.items() if data.get(source)]
@@ -507,6 +529,13 @@ class MainWindow(QMainWindow):
                 break
         self._port_combo.blockSignals(False)
 
+        if not self._is_connected:
+            found = [(controllers.identify(dev.get('model') or dev['description']), dev['type'])
+                     for dev in devices if dev.get('is_dji') and not dev.get('needs_auth')]
+            found = [(kind, transport) for kind, transport in found if kind]
+            if found:
+                self._set_controller(*found[0])
+
         # Authorising ADB matters even while connected: some controllers send
         # their buttons and real-time sticks only that way.
         problem = ('adb_auth' if needs_adb_auth else
@@ -569,6 +598,18 @@ class MainWindow(QMainWindow):
                 '  SUBSYSTEM=="usb", ATTR{idVendor}=="2ca3", MODE="0666"\n\n'
                 "Then run:\n  sudo udevadm control --reload-rules && sudo udevadm trigger\n\n"
                 "Plug the controller in again and click Check again.")
+
+    def _show_buttons_help(self):
+        """How a controller with a screen can send its buttons."""
+        self._message(
+            "Use the buttons", "The buttons need USB debugging on the controller.",
+            ("" if is_adb_available() else
+             f"\u2022 Install Google's platform tools. In a terminal: {adb_install_hint()}\n"
+             "\u2022 Restart this app\n")
+            + "\u2022 On the controller: Settings \u2192 About, tap the build number until developer mode "
+            "turns on\n"
+            "\u2022 Settings \u2192 Developer options: turn on USB debugging\n"
+            "\u2022 Plug the cable in again and tap Allow on the controller's screen")
 
     def _install_vigem(self):
         """Start the bundled driver installer, or open its page."""

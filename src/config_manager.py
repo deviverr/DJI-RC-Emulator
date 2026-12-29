@@ -18,6 +18,8 @@ DEFAULT_CONFIG = {
     "gamepad_update_rate_hz": 125,
     "rc_model_override": None,          # None | "38-byte" | "32-byte"
     "custom_usb_pids": [],              # list of hex-string or int PIDs
+    "controller_model": "auto",         # auto | a key of controllers.NAMES
+    "last_controller": {"kind": "rc", "transport": ""},
     "axes": {
         "right_h": {"expo": 0.0, "rate": 1.0, "deadzone": 0.02, "inverted": False},
         "right_v": {"expo": 0.0, "rate": 1.0, "deadzone": 0.02, "inverted": False},
@@ -55,9 +57,6 @@ DEFAULT_CONFIG = {
         "hat_right": "DPad Right",
         "scroll_up": "Start",
         "scroll_down": "Back",
-        "c1": "LB",
-        "c2": "RB",
-        "fn": "Back",
     },
     "camera_button_threshold": 0.8,
     "profiles": {},                     # name -> config snapshot

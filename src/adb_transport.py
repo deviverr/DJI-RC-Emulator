@@ -466,11 +466,6 @@ class ADBJoystickTransport:
         data['hat_up'] = self._hat['y'] < 0
         data['hat_down'] = self._hat['y'] > 0
 
-        # Not reachable on smart controllers, kept so downstream code is uniform
-        data['c1'] = False
-        data['c2'] = False
-        data['fn'] = False
-
         data['btn_raw'] = sum(
             1 << i for i, key in enumerate((
                 'photo', 'video', 'stick_press', 'side_round', 'side_arrow',

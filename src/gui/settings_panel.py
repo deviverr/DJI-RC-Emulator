@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from src import controllers
 from src.config_manager import DEFAULT_CONFIG, PROFILE_KEYS, with_profile, without_profile
 from src.gamepad import XBOX_BUTTONS
 from src.gui.controls import Choice, Curve, SliderRow, Switch, field, label
@@ -36,24 +37,24 @@ BUTTON_GROUPS = (
     ("Dials", {'camera_up': "Left dial, up", 'camera_down': "Left dial, down",
                'scroll_up': "Right dial, up", 'scroll_down': "Right dial, down"}),
     ("Shoulder buttons", {'video': "Video button", 'photo': "Photo button"}),
-    ("Controllers with a screen", {
-        'hat_up': "Small stick, up", 'hat_down': "Small stick, down",
-        'hat_left': "Small stick, left", 'hat_right': "Small stick, right",
-        'stick_press': "Small stick, pressed", 'side_round': "Round side button",
-        'side_arrow': "Arrow side button"}),
-    ("Controllers without a screen", {'c1': "C1", 'c2': "C2", 'fn': "Fn"}),
+    ("5-way stick", {'hat_up': "5-way stick, up", 'hat_down': "5-way stick, down",
+                     'hat_left': "5-way stick, left", 'hat_right': "5-way stick, right",
+                     'stick_press': "5-way stick, pressed"}),
+    ("Small buttons beside the sticks", {'side_arrow': "Arrow button", 'side_round': "Round button"}),
 )
 BUTTON_NAMES = {key: name for _, group in BUTTON_GROUPS for key, name in group.items()}
 CONTROL_PAGES = {'left_stick': ('left_stick', None), 'right_stick': ('right_stick', None),
                  'left_dial': ('buttons', 'camera_up'), 'right_dial': ('buttons', 'scroll_up'),
-                 'video': ('buttons', 'video'), 'photo': ('buttons', 'photo')}
+                 'video': ('buttons', 'video'), 'photo': ('buttons', 'photo'),
+                 'five_way': ('buttons', 'hat_up'), 'side_arrow': ('buttons', 'side_arrow'),
+                 'side_round': ('buttons', 'side_round')}
 PAGES = {
     'left_stick': ("Left stick", "Curve, rate, dead zone, smoothing"),
     'right_stick': ("Right stick", "Curve, rate, dead zone, smoothing"),
     'buttons': ("Buttons and dials", "What each one presses in games"),
     'layout': ("Stick layout", "Modes 1 to 4 or your own"),
     'triggers': ("Triggers", "Sticks and dials as LT and RT"),
-    'connection': ("Connection", "Start, speed and unknown controllers"),
+    'connection': ("Connection", "Your controller, start and speed"),
     'profiles': ("Profiles", "A set of settings for every game"),
     'app': ("App", "Theme, log and help"),
 }
@@ -67,10 +68,15 @@ def control_labels(config: dict) -> dict[str, str]:
     labels = {}
     for control, sources, axis in (('left_dial', ('camera_up', 'camera_down'), 'camera'),
                                    ('right_dial', ('scroll_up', 'scroll_down'), 'scroll'),
-                                   ('video', ('video',), None), ('photo', ('photo',), None)):
+                                   ('video', ('video',), None), ('photo', ('photo',), None),
+                                   ('side_arrow', ('side_arrow',), None), ('side_round', ('side_round',), None),
+                                   ('five_way', controllers.FIVE_WAY, None)):
         names = [buttons.get(source) for source in sources]
         names = list(dict.fromkeys(name for name in [*names, triggers.get(axis) if axis else None] if name))
-        labels[control] = " and ".join(names) if len(names) < 3 else ", ".join(names)
+        if {'DPad Up', 'DPad Down', 'DPad Left', 'DPad Right'} <= set(names):
+            names = ["DPad", *(name for name in names if not name.startswith('DPad'))]
+        labels[control] = (" and ".join(names) if len(names) < 3 else ", ".join(names)
+                           if len(names) < 4 else f"{len(names)} Xbox buttons")
         labels[control] = labels[control] or "Not used"
     short = {'gamepad_left_x': "left X", 'gamepad_left_y': "left Y",
              'gamepad_right_x': "right X", 'gamepad_right_y': "right Y"}
@@ -93,6 +99,7 @@ class SettingsPanel(QWidget):
     guide_wanted = Signal()
     about_wanted = Signal()
     log_wanted = Signal()
+    buttons_help_wanted = Signal()
 
     def __init__(self, config: dict, parent=None):
         super().__init__(parent)
@@ -102,6 +109,7 @@ class SettingsPanel(QWidget):
         self.config = copy.deepcopy(config)
         self.page = ""
         self.fields: dict[str, QWidget] = {}    # the widgets of the open page
+        self.seen: set[str] = set()             # buttons that arrived, expected or not
         self._pending: dict = {}
         self._axis = 'v'
         self._curve: Curve | None = None
@@ -116,6 +124,10 @@ class SettingsPanel(QWidget):
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         outer.addWidget(self._scroll)
         self.show_page("")
+
+    def sources(self) -> set[str]:
+        """The buttons and dials that the controller in use can send."""
+        return controllers.button_sources(*controllers.from_config(self.config)) | self.seen
 
     # -- Changes --
 
@@ -157,8 +169,8 @@ class SettingsPanel(QWidget):
         """Open the settings of a control in the drawing."""
         page, name = CONTROL_PAGES[control]
         self.show_page(page)
-        if name:
-            chosen = self.fields[name]
+        chosen = self.fields.get(name)
+        if chosen:
             chosen.setFocus(Qt.FocusReason.OtherFocusReason)
             self._scroll.widget().layout().activate()
             self._scroll.ensureWidgetVisible(chosen, 0, 90)
@@ -286,7 +298,11 @@ class SettingsPanel(QWidget):
     def _build_buttons(self):
         self._note("Choose the Xbox button that games see.")
         options = [("Nothing", ""), *((name, name) for name in XBOX_BUTTONS)]
+        sources, (kind, transport) = self.sources(), controllers.from_config(self.config)
         for title, group in BUTTON_GROUPS:
+            group = {source: name for source, name in group.items() if source in sources}
+            if not group:
+                continue
             self._section(title)
             for source, name in group.items():
                 self._choice(source, name, options, self.config['button_mapping'].get(source, ""),
@@ -296,6 +312,12 @@ class SettingsPanel(QWidget):
                                 tip="How far a dial has to turn before it presses its button")
                 row.value_changed.connect(lambda value: self._change('camera_button_threshold', value))
                 self.fields['camera_button_threshold'] = self._add(row)
+        if not controllers.has_screen(kind):
+            self._note("This controller sends its sticks and its dial to the computer, but no buttons.", 18)
+        elif transport in ('usb', 'serial') and 'photo' not in sources:
+            self._note("The buttons of this controller reach the computer only with USB debugging.", 18)
+            self.fields['buttons_help'] = self._button("Show how", self.buttons_help_wanted.emit)
+            self._add(self.fields['buttons_help'], 6)
 
     def _build_layout(self):
         self._note("Which stick moves which Xbox stick. Mode 2 is the usual one.")
@@ -325,12 +347,21 @@ class SettingsPanel(QWidget):
         self._note("A trigger follows one half of a stick or dial: up, right, or the dial "
                    "turned up. The middle is not pressed, the end is fully pressed.")
         self._layout.addSpacing(8)
-        options = [("Nothing", ""), *((AXIS_NAMES[axis], axis) for axis in TRIGGER_SOURCE_AXES)]
+        in_use = self.config['trigger_mapping'].values()
+        options = [("Nothing", ""), *((AXIS_NAMES[axis], axis) for axis in TRIGGER_SOURCE_AXES
+                                      if axis != 'scroll' or axis in in_use or 'scroll_up' in self.sources())]
         for key, name in (('lt_axis', "Left trigger (LT)"), ('rt_axis', "Right trigger (RT)")):
             self._choice(key, name, options, self.config['trigger_mapping'].get(key) or "",
                          lambda value, k=key: self._change('trigger_mapping', value or None, k), stacked=True)
 
     def _build_connection(self):
+        self._layout.addSpacing(8)
+        last = controllers.NAMES.get(self.config['last_controller'].get('kind'), "DJI RC")
+        self._choice('controller_model', "Controller",
+                     [(f"Find automatically ({last})", "auto"),
+                      *((name, kind) for kind, name in controllers.NAMES.items() if kind != 'other')],
+                     self.config['controller_model'],
+                     lambda value: self._change('controller_model', value), stacked=True)
         auto = Switch("Connect when the app starts", self.config['auto_connect'])
         auto.toggled.connect(lambda on: self._change('auto_connect', on))
         self.fields['auto_connect'] = self._add(auto, 8)
@@ -459,7 +490,8 @@ class SettingsPanel(QWidget):
         if not self.page:
             if not self._confirm("Reset all settings?", "Your other profiles stay as they are.", "Reset"):
                 return
-            keep = {key: self.config[key] for key in ('profiles', 'active_profile', 'window') if key in self.config}
+            keep = {key: self.config[key] for key in ('profiles', 'active_profile', 'window', 'last_controller')
+                    if key in self.config}
             self._replace({**copy.deepcopy(DEFAULT_CONFIG), **keep})
             return
         if self.page == 'profiles' and not self._confirm(
@@ -474,7 +506,7 @@ class SettingsPanel(QWidget):
         for key in {'buttons': ('button_mapping', 'camera_button_threshold'), 'layout': ('axis_mapping',),
                     'triggers': ('trigger_mapping',), 'app': ('theme', 'detailed_log'),
                     'connection': ('auto_connect', 'reconnect_interval_s', 'poll_interval_ms',
-                                   'rc_model_override', 'custom_usb_pids'),
+                                   'rc_model_override', 'custom_usb_pids', 'controller_model'),
                     'profiles': PROFILE_KEYS}.get(self.page, ()):
             config[key] = defaults[key]
         self._replace(config)

@@ -19,7 +19,7 @@ from src.duml import (
 )
 from src.usb_transport import (
     USBBulkTransport, scan_dji_usb_devices, is_usb_available,
-    DJI_PRODUCT_IDS,
+    DJI_PRODUCT_IDS, DJI_VENDOR_ID,
 )
 from src.adb_transport import (
     ADBJoystickTransport, scan_adb_devices, is_adb_available, UNAUTHORIZED_HELP,
@@ -65,6 +65,15 @@ def find_dji_port() -> str | None:
                 logger.info("Found DJI device on %s: %s", port.device, port.description)
                 return port.device
     return None
+
+
+def serial_model(port) -> str:
+    """The controller behind a serial port, "" when it does not say."""
+    if port.vid == DJI_VENDOR_ID and port.pid in DJI_PRODUCT_IDS:
+        return DJI_PRODUCT_IDS[port.pid]
+    # The controllers with a screen are read over ADB or USB, so a DJI port that
+    # only says "For Protocol" is an RC-N1 or one of its successors.
+    return "DJI RC-N1" if "for protocol" in (port.description or "").lower() else ""
 
 
 def list_all_ports() -> list[dict]:
@@ -118,6 +127,7 @@ def scan_all_devices(probe_claim: bool = True) -> list[dict]:
             'description': port.description or '',
             'manufacturer': port.manufacturer or '',
             'hwid': port.hwid or '',
+            'model': serial_model(port),
             'is_dji': any(
                 ident.lower() in f"{(port.description or '')} {(port.manufacturer or '')} {(port.hwid or '')}".lower()
                 for ident in PORT_IDENTIFIERS
@@ -218,6 +228,11 @@ class RCConnection:
         if self._connected and self._connect_time > 0:
             return time.time() - self._connect_time
         return 0.0
+
+    @property
+    def transport(self) -> str:
+        """How the controller is read: adb, usb or serial."""
+        return self._active_transport
 
     @property
     def model_name(self) -> str:
@@ -409,7 +424,8 @@ class RCConnection:
             self._last_stats_time = self._connect_time
             self._last_stats_count = 0
             self._packet_count = 0
-            self._model_name = f"Serial ({port})"
+            self._model_name = next((serial_model(p) for p in serial.tools.list_ports.comports(
+                include_links=True) if p.device == port), "") or f"Serial ({port})"
             self._fire_connection_changed(True, port)
             return True
 
@@ -729,7 +745,7 @@ class RCConnection:
                         # Scaled packet in raw mode: keep only the button state
                         self._last_buttons = {
                             key: data[key] for key in
-                            ('c1', 'c2', 'photo', 'video', 'fn', 'btn_raw')
+                            ('photo', 'video', 'btn_raw')
                             if key in data
                         }
                         continue

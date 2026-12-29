@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtCore import QTimer
 
-from src import app_log
+from src import app_log, controllers
 from src.version import __version__, __app_name__
 from src.config_manager import ConfigManager
 from src.rc_connection import RCConnection
@@ -90,7 +90,11 @@ class Application:
         font.setFamilies(UI_FONT_FAMILIES)
         app.setFont(font)
 
-        # Set application icon (prefer PNG — more reliable with Qt)
+        # Set application icon (prefer PNG — more reliable with Qt). The Mac app has
+        # its icon already: one set here would replace it in the Dock.
+        icons = ("DJI_RC_Icon_12x12.png", "icon.ico")
+        if sys.platform == 'darwin':
+            icons = () if getattr(sys, 'frozen', False) else ("icon.icns",)
         if getattr(sys, 'frozen', False):
             # PyInstaller puts data files in sys._MEIPASS (_internal dir)
             app_dirs = [getattr(sys, '_MEIPASS', ''), os.path.dirname(sys.executable)]
@@ -98,7 +102,7 @@ class Application:
             app_dirs = [os.path.dirname(os.path.abspath(__file__))]
         for app_dir in app_dirs:
             found = False
-            for icon_name in ("DJI_RC_Icon_12x12.png", "icon.ico"):
+            for icon_name in icons:
                 candidate = os.path.join(app_dir, icon_name)
                 if os.path.exists(candidate):
                     icon = QIcon(candidate)
@@ -250,6 +254,9 @@ class Application:
             self.input_proc.reset()
             self.gamepad.push({})
         if self.window:
+            if connected:
+                kind = controllers.identify(self.rc.model_name) or 'other'
+                self.window.controller_found.emit(kind, self.rc.transport)
             self.window.connection_changed.emit(connected, port)
 
     def _on_error(self, message: str):

@@ -116,10 +116,9 @@ class ScaledSticks(unittest.TestCase):
                 self.check(duml.parse_stick_data(packet, f'{length}-byte'), 900)
 
     def test_buttons(self):
-        names = ('c1', 'c2', 'photo', 'video', 'fn')
-        for bit, name in enumerate(names):
+        for bit, name in ((2, 'photo'), (3, 'video')):
             data = duml.parse_stick_data(scaled_response(32, self.CHANNELS, 1 << bit))
-            self.assertEqual([n for n in names if data[n]], [name])
+            self.assertEqual([n for n in ('photo', 'video') if data[n]], [name])
 
     def test_unknown_length(self):
         self.assertIsNone(duml.parse_stick_data(bytes(20)))

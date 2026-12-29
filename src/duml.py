@@ -465,17 +465,10 @@ def parse_stick_data(packet: bytes, format_override: str | None = None) -> dict 
         result['scroll'] = RAW_CENTER
 
     # Button bitmask byte (before channel data)
-    # Known bit assignments for RM330/RC2:
-    #   bit 0 = C1 button
-    #   bit 1 = C2 button
-    #   bit 2 = Photo/shutter button
-    #   bit 3 = Video/record button
-    #   bit 4 = Pause/fn button
+    # Bits as version 1.0 had them. No controller has been seen to set them; an
+    # RM330 does not. Bits 0, 1 and 4 were said to be C1, C2 and Fn.
     result['btn_raw'] = btn_byte
-    result['c1'] = bool(btn_byte & 0x01)
-    result['c2'] = bool(btn_byte & 0x02)
     result['photo'] = bool(btn_byte & 0x04)
     result['video'] = bool(btn_byte & 0x08)
-    result['fn'] = bool(btn_byte & 0x10)
 
     return result
