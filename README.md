@@ -88,7 +88,7 @@ they need no Python.
   macOS 15 and your permission under **Privacy & Security → Accessibility**; the
   app asks for it.
 
-> **1.4 is a pre-release.** On macOS it was used with a real DJI RC (RM330) in Roblox,
+> **Tested so far:** on macOS, 1.4 was used with a real DJI RC (RM330) in Roblox,
 > as an Xbox controller. The DualShock 4 and DualSense were checked there with simulated
 > input. The Windows build has only been tested with simulated input.
 > Please [report how it went](https://github.com/deviverr/DJI-RC-Emulator/issues).
