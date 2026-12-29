@@ -47,6 +47,21 @@ class Config(unittest.TestCase):
             self.write(data)
             self.assertEqual(ConfigManager(self.path).load(), DEFAULT_CONFIG, data)
 
+    def test_impossible_values_inside_groups_are_dropped(self):
+        self.write(b"""{"trigger_mapping": {"lt_axis": ["left_v"], "rt_axis": "camera"},
+            "axis_mapping": {"gamepad_left_x": "right_h", "other": 5},
+            "window": {"x": "left", "y": 40, "width": NaN, "height": Infinity},
+            "custom_usb_pids": [null, 1.5, [], "0x1234", 77, true],
+            "axes": {"left_v": {"expo": NaN, "rate": 1e300}},
+            "profiles": {"b": {"trigger_mapping": {"lt_axis": {}}, "axis_mapping": {"other": []}}}}""")
+        config = ConfigManager(self.path).load()
+        self.assertEqual(config['trigger_mapping'], {'lt_axis': None, 'rt_axis': 'camera'})
+        self.assertEqual(config['axis_mapping'], DEFAULT_CONFIG['axis_mapping'] | {'gamepad_left_x': 'right_h'})
+        self.assertEqual(config['window'], {'x': None, 'y': 40, 'width': 1040, 'height': 740})
+        self.assertEqual(config['custom_usb_pids'], ['0x1234', 77])
+        self.assertEqual(config['axes'], DEFAULT_CONFIG['axes'])
+        self.assertEqual(config['profiles'], {'b': {'trigger_mapping': {'lt_axis': None}, 'axis_mapping': {}}})
+
     def test_values_of_the_wrong_type_do_not_stop_the_app(self):
         from src.input_processor import InputProcessor
         for key in DEFAULT_CONFIG:
@@ -125,11 +140,16 @@ class Panel(unittest.TestCase):
         panel.settings_changed.connect(self.changes.append)
         return panel
 
+    def opened(self, page, config):
+        panel = self.panel(config)
+        panel.show_page(page)
+        return panel
+
     def test_every_setting_can_be_reached(self):
         """Nothing that could be set in 1.2 may be missing."""
         from src.gamepad import RC_BUTTON_SOURCES
         from src.gui.settings_panel import PAGES
-        panel, found = self.panel(DEFAULT_CONFIG), set()
+        panel, found = self.panel(DEFAULT_CONFIG | {'controller_model': 'rc_pro'}), set()
         for page in PAGES:
             panel.show_page(page)
             found |= set(panel.fields)
@@ -138,7 +158,24 @@ class Panel(unittest.TestCase):
             *RC_BUTTON_SOURCES, *DEFAULT_CONFIG['axis_mapping'], *DEFAULT_CONFIG['trigger_mapping'],
             'segment_1', 'segment_2', 'segment_3', 'segment_4', 'camera_button_threshold',
             'auto_connect', 'reconnect_interval_s', 'poll_interval_ms', 'rc_model_override',
-            'product_id', 'profile', 'new_profile', 'segment_dark', 'detailed_log'}, found)
+            'product_id', 'controller_model', 'profile', 'new_profile', 'segment_dark', 'detailed_log'}, found)
+
+    def test_long_profile_name_fits(self):
+        panel = self.opened('profiles', DEFAULT_CONFIG | {
+            'active_profile': 'W' * 40, 'profiles': {'W' * 40: {}, 'M' * 40: {}}})
+        self.assertLessEqual(panel._scroll.widget().minimumSizeHint().width(), 390)
+
+    def test_only_buttons_that_arrive_are_listed(self):
+        buttons = lambda kind, transport: [  # noqa: E731
+            name for name in self.opened('buttons', DEFAULT_CONFIG | {
+                'last_controller': {'kind': kind, 'transport': transport}}).fields
+            if name in DEFAULT_CONFIG['button_mapping']]
+        dials = ['camera_up', 'camera_down', 'scroll_up', 'scroll_down']
+        self.assertEqual(buttons('rc', 'usb'), dials)
+        self.assertEqual(buttons('rc', 'adb'), dials + ['video', 'photo'])
+        self.assertEqual(buttons('rc_n', 'serial'), dials[:2])
+        self.assertEqual(len(buttons('rc_pro', 'adb')), 13)
+        self.assertEqual(buttons('nonsense', None), dials + ['video', 'photo'])
 
     def test_opening_every_page_changes_nothing(self):
         from src.gui.settings_panel import PAGES

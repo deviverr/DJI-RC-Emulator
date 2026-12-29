@@ -3,6 +3,7 @@ DJI RC connection manager — supports serial (RC-N1) and USB bulk (RM330, RC 2)
 Handles device detection, connection, DUML communication,
 and auto-reconnect on USB disconnect.
 """
+import re
 import time
 import logging
 from threading import Thread, Event
@@ -10,6 +11,7 @@ from threading import Thread, Event
 import serial
 import serial.tools.list_ports
 
+from src import controllers
 from src.duml import (
     build_enable_simulator, build_read_sticks, read_packet,
     extract_packet_from_bytes, extract_all_packets_from_bytes,
@@ -19,7 +21,7 @@ from src.duml import (
 )
 from src.usb_transport import (
     USBBulkTransport, scan_dji_usb_devices, is_usb_available,
-    DJI_PRODUCT_IDS,
+    DJI_PRODUCT_IDS, DJI_VENDOR_ID,
 )
 from src.adb_transport import (
     ADBJoystickTransport, scan_adb_devices, is_adb_available, UNAUTHORIZED_HELP,
@@ -65,6 +67,18 @@ def find_dji_port() -> str | None:
                 logger.info("Found DJI device on %s: %s", port.device, port.description)
                 return port.device
     return None
+
+
+def serial_model(port) -> str:
+    """The controller behind a serial port, "" when it does not say."""
+    description = port.description or ""
+    if port.vid == DJI_VENDOR_ID and controllers.identify(DJI_PRODUCT_IDS.get(port.pid, "")):
+        return DJI_PRODUCT_IDS[port.pid]
+    if controllers.identify(description):
+        return re.sub(r'\s*\(COM\d+\)$', '', description)
+    # The controllers with a screen are read over ADB or USB, so a DJI port that
+    # only says "For Protocol" is an RC-N1 or one of its successors.
+    return "DJI RC-N1" if "for protocol" in description.lower() else ""
 
 
 def list_all_ports() -> list[dict]:
@@ -118,6 +132,7 @@ def scan_all_devices(probe_claim: bool = True) -> list[dict]:
             'description': port.description or '',
             'manufacturer': port.manufacturer or '',
             'hwid': port.hwid or '',
+            'model': serial_model(port),
             'is_dji': any(
                 ident.lower() in f"{(port.description or '')} {(port.manufacturer or '')} {(port.hwid or '')}".lower()
                 for ident in PORT_IDENTIFIERS
@@ -166,7 +181,9 @@ class RCConnection:
         self._adb: ADBJoystickTransport | None = None
         self._active_transport: str = ""  # "serial", "usb" or "adb"
         self._thread: Thread | None = None
-        self._stop_event = Event()
+        self._leaving: Thread | None = None     # told to stop, but still busy
+        self._stop_event = Event()              # of the thread that is at work
+        self._stop_newest = self._stop_event    # of the thread started last
         self._device_override: dict | None = None  # {"type": "serial"/"usb", ...}
         self._poll_interval: float = 0.005
         self._reconnect_interval: float = 2.0
@@ -220,6 +237,11 @@ class RCConnection:
         return 0.0
 
     @property
+    def transport(self) -> str:
+        """How the controller is read: adb, usb or serial."""
+        return self._active_transport
+
+    @property
     def model_name(self) -> str:
         return self._model_name
 
@@ -255,16 +277,24 @@ class RCConnection:
         """Start the connection thread."""
         if self._thread and self._thread.is_alive():
             return
-        self._stop_event.clear()
-        self._thread = Thread(target=self._run, daemon=True, name="RCConnection")
+        self._stop_newest = Event()
+        self._thread = Thread(target=self._run, args=(self._stop_newest, self._leaving),
+                              daemon=True, name="RCConnection")
+        self._leaving = None
         self._thread.start()
 
     def stop(self):
         """Stop the connection thread and close transport."""
-        self._stop_event.set()
-        if self._thread:
-            self._thread.join(timeout=3.0)
-            self._thread = None
+        self._stop_newest.set()
+        thread, self._thread = self._thread, None
+        if thread:
+            # While it only searches there is nothing to let go of, and adb can
+            # take seconds to answer: do not make the window wait for that.
+            thread.join(timeout=3.0 if self._connected else 0.3)
+            if thread.is_alive():
+                self._leaving = thread
+                if not self._connected:
+                    return              # it closes whatever it is opening
         self._close_transport()
 
     def _close_transport(self):
@@ -327,6 +357,8 @@ class RCConnection:
                 pass
 
     def _fire_error(self, msg: str):
+        if self._stop_event.is_set():
+            return                      # nobody waits for this connection any more
         if msg != self._last_error:     # retries would fill the log with it
             logger.error(msg)
             self._last_error = msg
@@ -390,6 +422,8 @@ class RCConnection:
     def _connect_serial(self, port: str) -> bool:
         """Connect via serial port."""
         try:
+            found = next((serial_model(p) for p in serial.tools.list_ports.comports(
+                include_links=True) if p.device == port), "")
             self._serial = serial.Serial(
                 port=port,
                 baudrate=115200,
@@ -402,6 +436,9 @@ class RCConnection:
             self._serial.write(enable_pkt)
             time.sleep(0.05)
             self._serial.reset_input_buffer()
+            if self._stop_event.is_set():
+                self._close_transport()
+                return False
 
             self._active_transport = "serial"
             self._connected = True
@@ -409,13 +446,13 @@ class RCConnection:
             self._last_stats_time = self._connect_time
             self._last_stats_count = 0
             self._packet_count = 0
-            self._model_name = f"Serial ({port})"
+            self._model_name = found or f"Serial ({port})"
             self._fire_connection_changed(True, port)
             return True
 
         except (serial.SerialException, OSError) as e:
             self._fire_error(f"Could not open {port}: {e}")
-            self._serial = None
+            self._close_transport()
             return False
 
     def _connect_usb(self, pid: int | None = None) -> bool:
@@ -440,6 +477,9 @@ class RCConnection:
             self._use_raw_sticks = self._probe_raw_sticks()
             if self._use_raw_sticks:
                 self._read_calibration()
+            if self._stop_event.is_set():
+                self._close_transport()
+                return False
 
             self._active_transport = "usb"
             self._connected = True
@@ -473,6 +513,9 @@ class RCConnection:
             self._adb.on_data = self._fire_stick_data
             self._adb.on_error = self._fire_error
             self._adb.open(serial=serial)
+            if self._stop_event.is_set():
+                self._close_transport()
+                return False
 
             self._active_transport = "adb"
             self._connected = True
@@ -486,11 +529,11 @@ class RCConnection:
 
         except ConnectionError as e:
             self._fire_error(str(e))
-            self._adb = None
+            self._close_transport()
             return False
         except Exception as e:
             self._fire_error(f"ADB connection error: {e}")
-            self._adb = None
+            self._close_transport()
             return False
 
     def _wait_loop_adb(self):
@@ -547,8 +590,11 @@ class RCConnection:
         logger.info("Raw stick register did not answer — using scaled register (0x01)")
         return False
 
-    def _run(self):
+    def _run(self, stop: Event, previous: Thread | None = None):
         """Main connection loop: connect, poll, reconnect on failure."""
+        if previous:
+            previous.join()     # both would use the same transports
+        self._stop_event = stop
         while not self._stop_event.is_set():
             if not self._connected:
                 if not self._connect():
@@ -571,8 +617,8 @@ class RCConnection:
             if not self._stop_event.is_set():
                 self._stop_event.wait(self._reconnect_interval)
 
-        # stop() gives up waiting after a few seconds. If a slow connection
-        # attempt succeeded after that, nobody else would close it.
+        # stop() does not wait for a slow connection attempt. If it succeeded
+        # after that, nobody else would close it.
         self._close_transport()
 
     def _try_parse_stick(self, packet: bytes) -> dict | None:
@@ -729,7 +775,7 @@ class RCConnection:
                         # Scaled packet in raw mode: keep only the button state
                         self._last_buttons = {
                             key: data[key] for key in
-                            ('c1', 'c2', 'photo', 'video', 'fn', 'btn_raw')
+                            ('photo', 'video', 'btn_raw')
                             if key in data
                         }
                         continue

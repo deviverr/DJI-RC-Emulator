@@ -83,9 +83,6 @@ RC_BUTTON_SOURCES = [
     'hat_right',      # 5-way stick right
     'scroll_up',      # Right dial past threshold, up
     'scroll_down',    # Right dial past threshold, down
-    'c1',             # C1 — DUML controllers only
-    'c2',             # C2 — DUML controllers only
-    'fn',             # Fn — DUML controllers only
 ]
 
 

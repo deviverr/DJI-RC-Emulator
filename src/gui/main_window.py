@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from src import controllers
 from src.adb_transport import UNAUTHORIZED_HELP, adb_install_hint, is_adb_available
 from src.config_manager import DEFAULT_CONFIG
 from src.gui import controls, theme
@@ -50,6 +51,7 @@ class MainWindow(QMainWindow):
     # Signals for thread-safe UI updates
     stick_data_received = Signal(dict)
     connection_changed = Signal(bool, str)
+    controller_found = Signal(str, str)     # kind and transport, see controllers.py
     error_received = Signal(str)
     devices_scanned = Signal(list, bool)
 
@@ -76,7 +78,8 @@ class MainWindow(QMainWindow):
         self.on_connect_clicked = None
         self.on_disconnect_clicked = None
 
-        for path in (os.path.join(folder, name) for folder in app_folders()
+        # macOS shows the icon of the app itself
+        for path in (os.path.join(folder, name) for folder in app_folders() if sys.platform != 'darwin'
                      for name in ("DJI_RC_Icon_12x12.png", "icon.ico")):
             if os.path.exists(path) and not QIcon(path).isNull():
                 self.setWindowIcon(QIcon(path))
@@ -88,6 +91,7 @@ class MainWindow(QMainWindow):
 
         self.stick_data_received.connect(self._queue_stick_data)
         self.connection_changed.connect(self._update_connection)
+        self.controller_found.connect(self._set_controller)
         self.error_received.connect(self._show_error)
         self.devices_scanned.connect(self._on_devices_scanned)
 
@@ -118,6 +122,7 @@ class MainWindow(QMainWindow):
         self._panel.guide_wanted.connect(self.guide_wanted)
         self._panel.about_wanted.connect(self._show_about)
         self._panel.log_wanted.connect(self.open_log)
+        self._panel.buttons_help_wanted.connect(self._show_buttons_help)
         self._log = LogView()
         self._log.detailed_changed.connect(self._set_detailed_log)
 
@@ -206,10 +211,26 @@ class MainWindow(QMainWindow):
         self._refresh()
 
     def _show_config(self):
+        self._view.set_controller(controllers.from_config(self._config)[0], self._panel.sources())
         self._view.set_labels(control_labels(self._config))
-        self._profile_btn.setText(f"Profile: {self._config['active_profile']}".replace('&', '&&'))
+        name = self._config['active_profile']
+        self._profile_btn.setToolTip(name)
+        self._profile_btn.setText(
+            f"Profile: {name if len(name) <= 16 else name[:15].rstrip() + '\u2026'}".replace('&', '&&'))
         self._fill_profile_menu()
         self._log.detailed.setChecked(self._config['detailed_log'])
+
+    @Slot(str, str)
+    def _set_controller(self, kind: str, transport: str):
+        """Show another controller, and remember it for the next start."""
+        found = {'kind': kind, 'transport': transport}
+        last = self._config['last_controller']
+        if all(last.get(key) == value for key, value in found.items()):
+            return
+        self._panel.set_controller(found)
+        self._config['last_controller'] = found
+        self._show_config()
+        self.settings_changed.emit({'last_controller': found})
 
     def _settings_edited(self, changes: dict):
         self.settings_changed.emit(changes)
@@ -388,13 +409,17 @@ class MainWindow(QMainWindow):
     def _show_sample(self, data: dict):
         self._view.show_sample(data)
         self._panel.show_sample(data)
+        unexpected = {source for source in BUTTON_NAMES if data.get(source)} - self._panel.sources()
+        if unexpected and self._panel.add_seen(unexpected):
+            self._show_config()     # it does arrive, so it can be set up
         mapping = self._config['button_mapping']
         pressed = [f"{name}: {mapping.get(source) or 'nothing'}"
                    for source, name in BUTTON_NAMES.items() if data.get(source)]
         for key, name in (('left_trigger', "LT"), ('right_trigger', "RT")):
             if data.get(key):
                 pressed.append(f"{name} {data[key] / 255:.0%}")
-        text = " \u00b7 ".join(pressed)
+        line = self._view.screen.pressed
+        text = line.fontMetrics().elidedText(" \u00b7 ".join(pressed), Qt.TextElideMode.ElideRight, line.width())
         if self._view.screen.pressed.text() != text:
             self._view.screen.pressed.setText(text)
 
@@ -480,6 +505,7 @@ class MainWindow(QMainWindow):
     def _show_devices(self, devices: list):
         """Fill the dropdown and note what keeps a device from working."""
         current = self._port_combo.currentData()
+        chosen = self._port_combo.currentText()
         self._port_combo.blockSignals(True)
         self._port_combo.clear()
         self._port_combo.addItem("Find controller automatically", None)
@@ -505,7 +531,20 @@ class MainWindow(QMainWindow):
             if current and self._port_combo.itemData(i) == current:
                 self._port_combo.setCurrentIndex(i)
                 break
+        gone = bool(current) and self._port_combo.currentData() != current
+        if gone and self._is_connected:     # still in use, or lost in a moment
+            self._port_combo.addItem(chosen, current)
+            self._port_combo.setCurrentIndex(self._port_combo.count() - 1)
         self._port_combo.blockSignals(False)
+        if gone and self._connecting:       # search for what the list says now
+            self._on_connect()
+
+        if not self._is_connected:
+            found = [(controllers.identify(dev.get('model') or dev['description']), dev['type'])
+                     for dev in devices if dev.get('is_dji') and not dev.get('needs_auth')]
+            found = [(kind, transport) for kind, transport in found if kind]
+            if found:
+                self._set_controller(*found[0])
 
         # Authorising ADB matters even while connected: some controllers send
         # their buttons and real-time sticks only that way.
@@ -570,6 +609,18 @@ class MainWindow(QMainWindow):
                 "Then run:\n  sudo udevadm control --reload-rules && sudo udevadm trigger\n\n"
                 "Plug the controller in again and click Check again.")
 
+    def _show_buttons_help(self):
+        """How a controller with a screen can send its buttons."""
+        self._message(
+            "Use the buttons", "The buttons need USB debugging on the controller.",
+            ("" if is_adb_available() else
+             f"\u2022 Install Google's platform tools. In a terminal: {adb_install_hint()}\n"
+             "\u2022 Restart this app\n")
+            + "\u2022 On the controller: Settings \u2192 About, tap the build number until developer mode "
+            "turns on\n"
+            "\u2022 Settings \u2192 Developer options: turn on USB debugging\n"
+            "\u2022 Plug the cable in again and tap Allow on the controller's screen")
+
     def _install_vigem(self):
         """Start the bundled driver installer, or open its page."""
         for folder in app_folders():
@@ -617,16 +668,16 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def get_window_geometry(self) -> dict:
-        geo = self.geometry()
-        return {'x': geo.x(), 'y': geo.y(), 'width': geo.width(), 'height': geo.height()}
+        # move() places the frame, resize() sets the size without it
+        return {'x': self.x(), 'y': self.y(), 'width': self.width(), 'height': self.height()}
 
     def restore_window_geometry(self, config: dict):
-        x, y = config.get('x'), config.get('y')
+        x, y = (None if config.get(key) is None else int(config[key]) for key in ('x', 'y'))
         # The screen it was on may be gone
         screen = QGuiApplication.screenAt(QPoint(x + 60, y + 10)) if None not in (x, y) else None
         room = (screen or QGuiApplication.primaryScreen()).availableGeometry()
         # Leave space for the title bar: the buttons are at the bottom edge
-        self.resize(min(config.get('width') or 1040, room.width() - 16),
-                    min(config.get('height') or 740, room.height() - 40))
+        self.resize(min(int(config.get('width') or 1040), room.width() - 16),
+                    min(int(config.get('height') or 740), room.height() - 40))
         if screen:
             self.move(x, y)

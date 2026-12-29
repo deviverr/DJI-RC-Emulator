@@ -21,13 +21,19 @@
 
 ---
 
-Use your **DJI RC** (RM330, RC-N1, RC-N2, RC231, etc.) as a virtual **Xbox controller** in **Liftoff**, **VelociDrone**, **DCL**, or any other game, on **Windows** and **macOS**.
+Use your **DJI RC, RC 2, RC Pro, RC Pro 2 or RC-N1/N2/N3** as a virtual **Xbox controller** in **Liftoff**, **VelociDrone**, **DCL**, or any other game, on **Windows** and **macOS**.
 
 The RC connects via **USB-C**. The app reads its sticks, dials and buttons and shows
 them to games as an Xbox controller.
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="DJI RC Emulator Screenshot" width="680">
+  <img src="assets/screenshot.png" alt="The main screen with a DJI RC" width="680">
+</p>
+<p align="center">
+  <img src="assets/controllers.png" alt="The drawings of the DJI RC 2, RC Pro, RC Pro 2 and RC-N1" width="680">
+</p>
+<p align="center">
+  <img src="assets/settings.png" alt="The settings of the buttons, dark theme, with a DJI RC Pro" width="680">
 </p>
 
 ---
@@ -37,9 +43,13 @@ them to games as an Xbox controller.
 - **Your controller on the screen** — sticks, dials and buttons move live; click
   one to change what it does. If something is missing, the drawn screen says what
   and helps
+- **The right picture** — DJI RC, RC 2, RC Pro, RC Pro 2 and RC-N1/N2/N3 each have
+  their own, chosen by itself when you plug one in (or by you under Settings →
+  Connection)
 - **6 channels** — 4 stick axes and both dials
 - **Buttons** — photo, video, 5-way stick, side buttons and both dials as Xbox
-  buttons (which of them work depends on the controller, see [Buttons](#buttons))
+  buttons. The app lists only those your controller really sends, see
+  [Buttons](#buttons)
 - **Triggers** — a stick or dial as LT or RT
 - **Curves** — expo, rate, dead zone and smoothing for every axis, with a live point
   on the curve; invert
@@ -73,8 +83,9 @@ they need no Python.
   macOS 15 and your permission under **Privacy & Security → Accessibility**; the
   app asks for it.
 
-> **1.3 is a pre-release.** On macOS the gamepad was tested in games with a real
-> DJI RC (RM330). The Windows build has only been tested with simulated input.
+> **1.3 is a pre-release.** On macOS the gamepad was tested in a game with a real
+> DJI RC (RM330), using a build from just before the new design. The Windows build
+> has only been tested with simulated input.
 > Please [report how it went](https://github.com/deviverr/DJI-RC-Emulator/issues).
 
 ---
@@ -179,11 +190,15 @@ Buttons can only be mapped if the controller reports them:
 
 | Connection | What reaches the app |
 |------------|----------------------|
-| ADB (measured on an RC Pro Enterprise) | photo, video, 5-way stick, both side buttons, both dials |
-| DUML (measured on an RM330) | both dials only |
+| ADB, RC Pro (measured on an RC Pro Enterprise) | photo, video, 5-way stick, both small side buttons, both dials |
+| ADB, other controllers with a screen | photo, video, both dials |
+| USB (measured on an RM330) | both dials |
+| RC-N1, N2, N3 | the dial |
 
-C1, C2, Fn and Pause/RTH are handled inside these controllers and never reach
-the computer. They stay in the mapping list for models that do send them.
+The app shows only what arrives over the connection in use. C1, C2, Fn, Pause and
+RTH are handled inside the controllers and never reach the computer, so they
+cannot be mapped. Should a controller send a button that is not in this table, it
+appears in the settings as soon as you press it.
 
 ---
 
@@ -194,7 +209,7 @@ the computer. They stay in the mapping list for models that do send them.
 | DJI RC (RM330) | ✅ Tested with the real controller: 1.1 on Windows, sticks and dials with the virtual gamepad on macOS 27. No buttons over plain USB |
 | DJI RC-N1 | Should work (same protocol) |
 | DJI RC 231 (Mavic 3) | Should work (same protocol) |
-| DJI RC-N2 | Should work (same protocol) |
+| DJI RC-N2, RC-N3 | Should work (same protocol) |
 | DJI RC 2 | Should work (same protocol) |
 | DJI RC Pro | Should work (same ADB path as RC Pro Enterprise) |
 | DJI RC Pro Enterprise (RM510) | ✅ Tested in development on macOS — ADB transport |

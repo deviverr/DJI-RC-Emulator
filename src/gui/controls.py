@@ -24,6 +24,11 @@ def label(text: str, name: str = "", wrap: bool = True) -> QLabel:
     return result
 
 
+def shortened(widget: QWidget, text: str, width: int) -> str:
+    """The text as far as it fits into this many pixels, ready for a button."""
+    return widget.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, width).replace('&', '&&')
+
+
 def _draw_chevron(widget: QWidget, right: int):
     painter = QPainter(widget)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)

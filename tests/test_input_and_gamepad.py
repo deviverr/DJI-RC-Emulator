@@ -60,8 +60,9 @@ class Processing(unittest.TestCase):
         self.assertTrue(out['camera_up'] and out['scroll_down'])
         self.assertFalse(out['camera_down'] or out['scroll_up'])
         out = self.proc.process(raw(camera=1684, scroll=364))
-        self.assertTrue(out['camera_up'])        # held: stays pressed
-        self.assertFalse(out['scroll_down'])     # scroll reports the edge only
+        self.assertTrue(out['camera_up'] and out['scroll_down'])     # held: stays pressed
+        out = self.proc.process(raw())
+        self.assertFalse(out['camera_up'] or out['scroll_down'])
 
 
 class Mapping(unittest.TestCase):

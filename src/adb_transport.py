@@ -417,8 +417,7 @@ class ADBJoystickTransport:
         """
         Hand the newest frame to callback again.
 
-        getevent only reports changes, while smoothing, the scroll buttons and
-        the display expect a steady stream of samples, as DUML polling gives.
+        getevent only reports changes, while smoothing and the display expect a steady stream of samples, as DUML polling gives.
         """
         with self._emit_lock:
             if self._last_frame is not None and self.is_open:
@@ -465,11 +464,6 @@ class ADBJoystickTransport:
         data['hat_right'] = self._hat['x'] > 0
         data['hat_up'] = self._hat['y'] < 0
         data['hat_down'] = self._hat['y'] > 0
-
-        # Not reachable on smart controllers, kept so downstream code is uniform
-        data['c1'] = False
-        data['c2'] = False
-        data['fn'] = False
 
         data['btn_raw'] = sum(
             1 << i for i, key in enumerate((

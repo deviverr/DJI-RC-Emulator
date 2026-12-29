@@ -18,6 +18,8 @@ DEFAULT_CONFIG = {
     "gamepad_update_rate_hz": 125,
     "rc_model_override": None,          # None | "38-byte" | "32-byte"
     "custom_usb_pids": [],              # list of hex-string or int PIDs
+    "controller_model": "auto",         # auto | a key of controllers.NAMES
+    "last_controller": {"kind": "rc", "transport": ""},
     "axes": {
         "right_h": {"expo": 0.0, "rate": 1.0, "deadzone": 0.02, "inverted": False},
         "right_v": {"expo": 0.0, "rate": 1.0, "deadzone": 0.02, "inverted": False},
@@ -55,9 +57,6 @@ DEFAULT_CONFIG = {
         "hat_right": "DPad Right",
         "scroll_up": "Start",
         "scroll_down": "Back",
-        "c1": "LB",
-        "c2": "RB",
-        "fn": "Back",
     },
     "camera_button_threshold": 0.8,
     "profiles": {},                     # name -> config snapshot
@@ -108,20 +107,28 @@ def deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+def _is_number(value) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and abs(value) <= 1_000_000)        # not NaN or infinite either
+
+
 def _repaired(value, default):
     """The value, with defaults wherever its type would break the app."""
     if isinstance(default, dict):
         if not isinstance(value, dict):
             return copy.deepcopy(default)
+        only_texts = default and all(isinstance(item, str) for item in default.values())
         return {key: _repaired(item, default[key]) if key in default else item
-                for key, item in value.items()}
+                for key, item in value.items()
+                if key in default or not only_texts or isinstance(item, str)}
+    if default is None:                 # nothing chosen, or the name of something
+        return value if isinstance(value, str) else None
     if isinstance(default, str) and value is None:
         return ""                       # an axis or button switched off by hand
     if isinstance(default, (bool, str, list)):
         return value if isinstance(value, type(default)) else copy.deepcopy(default)
     if isinstance(default, (int, float)):
-        good = isinstance(value, (int, float)) and not isinstance(value, bool)
-        return value if good else default
+        return value if _is_number(value) else default
     return value
 
 
@@ -202,6 +209,13 @@ class ConfigManager:
                 self._config = _repaired(deep_merge(copy.deepcopy(DEFAULT_CONFIG), loaded),
                                          DEFAULT_CONFIG)
                 self._config['active_profile'] = self._config['active_profile'] or "default"
+                window = loaded.get('window')
+                for key in ('x', 'y'):      # numbers, although the default is None
+                    place = window.get(key) if isinstance(window, dict) else None
+                    self._config['window'][key] = place if _is_number(place) else None
+                self._config['custom_usb_pids'] = [
+                    number for number in self._config['custom_usb_pids']
+                    if isinstance(number, str) or type(number) is int]
                 self._config['profiles'] = {
                     name: _repaired(profile, {k: DEFAULT_CONFIG[k] for k in PROFILE_KEYS})
                     for name, profile in self._config['profiles'].items() if isinstance(profile, dict)}

@@ -193,6 +193,7 @@ class Window(unittest.TestCase):
 
     def test_click_on_a_control_opens_its_settings(self):
         window = self.window()
+        window._set_controller('rc_pro', 'adb')     # has every control
         for control, (page, _) in main_window.CONTROL_PAGES.items():
             QTest.mouseClick(window._view, Qt.MouseButton.LeftButton,
                              pos=window._view.control_rect(control).center().toPoint())
@@ -203,6 +204,105 @@ class Window(unittest.TestCase):
         self.assertEqual(window._panel.page, '')
         QTest.keyClick(window, Qt.Key.Key_Escape)
         self.assertTrue(window._panel.isHidden())
+
+    def test_picture_follows_the_controller(self):
+        from src.gui import drawings
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        saved = mock.Mock()
+        window.settings_changed.connect(saved)
+        self.assertIs(window._view._drawing, drawings.RC)
+        # Plugged in, not connected yet. A phone says nothing about the picture.
+        window._show_devices([
+            {'type': 'adb', 'description': 'Pixel 7 (real-time)', 'model': 'Pixel 7', 'serial': '1', 'is_dji': True},
+            {'type': 'usb', 'description': 'DJI RC-N2', 'pid': 0x82, 'is_dji': True}])
+        self.assertIs(window._view._drawing, drawings.RC_N)
+        saved.assert_called_once_with({'last_controller': {'kind': 'rc_n', 'transport': 'usb'}})
+        window.controller_found.emit('rc_pro', 'adb')
+        self.assertIs(window._view._drawing, drawings.RC_PRO)
+        window._panel._change('controller_model', 'rc_pro2')
+        window.set_config(window._panel.config)
+        self.assertIs(window._view._drawing, drawings.RC_PRO2)
+
+    def test_controls_that_send_nothing_are_not_offered(self):
+        window = self.window()
+        window._set_controller('rc', 'usb')
+        photo = window._view.control_rect('photo').center().toPoint()
+        QTest.mouseClick(window._view, Qt.MouseButton.LeftButton, pos=photo)
+        self.assertTrue(window._panel.isHidden())
+        window._show_sample({'photo': True})        # it does arrive after all
+        QTest.mouseClick(window._view, Qt.MouseButton.LeftButton, pos=photo)
+        self.assertIn('photo', window._panel.fields)
+
+    def test_new_controller_leaves_the_open_page_alone(self):
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        for page, name in (('profiles', 'new_profile'), ('connection', 'product_id')):
+            window.open_settings(page)
+            window._panel.fields[name].setText('typed')
+            window._set_controller('rc_n' if page == 'profiles' else 'rc_pro', 'usb')
+            self.assertEqual(window._panel.fields[name].text(), 'typed')
+        self.assertIn('RC Pro', window._panel.fields['controller_model'].itemText(0))
+
+    def test_button_that_arrives_joins_the_open_page(self):
+        window = self.window()
+        window._set_controller('rc', 'usb')
+        window.open_settings('buttons')
+        self.assertNotIn('photo', window._panel.fields)
+        window._show_sample({'photo': True})
+        self.assertIn('photo', window._panel.fields)
+
+    def test_same_controller_is_saved_once(self):
+        window, saved = self.window(), mock.Mock()
+        window._config['last_controller']['extra'] = 1
+        window._set_controller('rc2', 'adb')
+        window._config['last_controller']['extra'] = 1
+        window.settings_changed.connect(saved)
+        window._set_controller('rc2', 'adb')
+        saved.assert_not_called()
+
+    def test_pointer_forgets_a_control_that_is_gone(self):
+        view = self.window()._view
+        view.set_controller('rc_pro', {'side_round'})
+        view._hover('side_round')
+        view.set_controller('rc_n', set())
+        self.assertEqual((view._hovered, view.toolTip()), (None, ''))
+
+    def test_chosen_device_that_is_gone(self):
+        window = self.window()
+        self.wait_for(lambda: not window._scan_running)
+        window.on_connect_clicked = mock.Mock()
+        port = {'type': 'serial', 'device': 'COM9', 'description': 'test'}
+        window._show_devices([port])
+        window._port_combo.setCurrentIndex(1)
+        window._on_connect()
+        window.set_connecting(True)
+        window._update_connection(True, 'COM9')
+        window._show_devices([])                    # in use: stays chosen
+        self.assertEqual(window._port_combo.currentData(), {'type': 'serial', 'port': 'COM9'})
+        window._update_connection(False, '')
+        window._show_devices([port | {'device': 'COM11'}])
+        self.assertEqual(window.on_connect_clicked.call_args, mock.call(None))
+        self.assertIsNone(window._port_combo.currentData())
+
+    def test_window_opens_where_it_was(self):
+        window = self.window()
+        window.restore_window_geometry({'x': 100, 'y': 90, 'width': 900, 'height': 560})
+        place = window.get_window_geometry()
+        window.restore_window_geometry(place)
+        self.assertEqual(window.get_window_geometry(), place)
+        self.assertEqual((place['x'], place['y']), (100, 90))
+
+    def test_every_drawing_is_complete(self):
+        from src.gui import controller_view, drawings
+        for kind, drawing in drawings.DRAWINGS.items():
+            with self.subTest(kind=kind):
+                controls = {*drawing.sticks, *drawing.dials, *drawing.buttons}
+                self.assertEqual(set(drawing.labels), controls)
+                self.assertLessEqual(controls, set(controller_view.CONTROL_NAMES))
+                for control in controls:
+                    self.assertTrue(drawing.settings_view.contains(drawing.shape(control).boundingRect()))
+                self.assertTrue(drawing.settings_view.contains(drawing.screen))
 
     def test_log_shows_messages_and_hides_the_rest(self):
         window = self.window()
