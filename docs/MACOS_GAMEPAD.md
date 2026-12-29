@@ -178,7 +178,13 @@ The bridge (macOS 15 or newer) publishes *DJI RC Virtual Gamepad* with the vendo
 and product ID and the input report of an Xbox Wireless Controller. ViGEm does
 the same on Windows, with an Xbox 360 pad. Apple's GameController framework only
 accepts pads it knows: with an ID of our own it refused the device, and games
-built on it, such as Roblox, saw no controller. Vibration is not implemented.
+built on it saw no controller. Vibration is not implemented.
+
+The model matters too. The product ID is `0B23`, not the more common `0B13`: SDL,
+which Roblox and many other games use, reads a `0B13` itself, takes a virtual one
+for a controller on a cable and drops every report. macOS does not let an app
+change the "Virtual" transport that causes this. SDL leaves `0B23` to Apple's
+framework, and there it works (checked with SDL 3.4.2 on macOS 27).
 
 | Element | Report field | Range |
 |---------|--------------|-------|

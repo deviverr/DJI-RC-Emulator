@@ -24,8 +24,10 @@ logger = logging.getLogger(__name__)
 
 # The pad presents itself as an Xbox Wireless Controller, as ViGEm does on
 # Windows. Apple's GameController framework only accepts pads it knows, so games
-# built on it (Roblox, for one) see nothing under an identity of our own.
-VENDOR_ID, PRODUCT_ID = 0x045E, 0x0B13
+# built on it see nothing under an identity of our own. Not every Xbox model will
+# do: SDL, which Roblox also uses, reads the ones it knows (0x0B13) by itself, takes
+# a virtual pad for one on a cable and drops every report. It leaves 0x0B23 to Apple.
+VENDOR_ID, PRODUCT_ID = 0x045E, 0x0B23
 
 # That controller's input report, as it sends it over Bluetooth
 REPORT_DESCRIPTOR = bytes([

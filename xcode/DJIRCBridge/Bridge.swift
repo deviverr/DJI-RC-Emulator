@@ -160,7 +160,7 @@ struct Bridge {
         let properties = HIDVirtualDevice.Properties(
             descriptor: Data(reportDescriptor),
             vendorID: 0x045E,
-            productID: 0x0B13,
+            productID: 0x0B23,    // why this model: PRODUCT_ID in src/gamepad_macos.py
             product: "DJI RC Virtual Gamepad",
             manufacturer: "deviver",
             versionNumber: 0x0500,
