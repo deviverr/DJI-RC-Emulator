@@ -254,6 +254,8 @@ class MainWindow(QMainWindow):
 
     @Slot(int)
     def _step_profile(self, step: int):
+        if QApplication.activeModalWidget():
+            return                  # what is being chosen there belongs to this profile
         names = self._profiles()
         self._panel.switch_profile(names[(names.index(self._config['active_profile']) + step) % len(names)])
 

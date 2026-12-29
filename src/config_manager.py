@@ -147,6 +147,14 @@ PROFILE_KEYS = ('axes', 'smoothing', 'axis_mapping', 'button_mapping',
                 'trigger_mapping', 'camera_button_threshold', 'stick_button_threshold',
                 'gamepad_type')
 
+# Came with 1.4. A profile from before has the defaults of these, not what another
+# profile uses: its sticks would start to type.
+NEW_IN_PROFILES = {
+    'gamepad_type': DEFAULT_CONFIG['gamepad_type'],
+    'stick_button_threshold': DEFAULT_CONFIG['stick_button_threshold'],
+    'button_mapping': {key: "" for key in DEFAULT_CONFIG['button_mapping'] if '_stick_' in key},
+}
+
 
 def profile_snapshot(config: dict) -> dict:
     """The current settings in the form a profile stores them."""
@@ -228,7 +236,8 @@ class ConfigManager:
                     number for number in self._config['custom_usb_pids']
                     if isinstance(number, str) or type(number) is int]
                 self._config['profiles'] = {
-                    name: _repaired(profile, {k: DEFAULT_CONFIG[k] for k in PROFILE_KEYS})
+                    name: deep_merge(copy.deepcopy(NEW_IN_PROFILES),
+                                     _repaired(profile, {k: DEFAULT_CONFIG[k] for k in PROFILE_KEYS}))
                     for name, profile in self._config['profiles'].items() if isinstance(profile, dict)}
                 if 'profiles_follow_edits' not in loaded:
                     self._adopt_old_profiles()

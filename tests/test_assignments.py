@@ -139,6 +139,19 @@ class Pressing(unittest.TestCase):
         self.assertEqual(len(log.records), 1)
 
 
+    def test_refused_key_is_tried_again(self):
+        self.does.load({'photo': 'key:W'})
+        for state in (True, False):
+            with self.assertLogs('src.assignments', 'ERROR'):
+                self.sender.key.side_effect = OSError('refused')
+                self.does.update({'photo': state})
+            self.sender.key.side_effect = None
+            self.sent()
+            self.does.update({'photo': state})
+            self.does.update({'photo': state})
+            self.assertEqual(self.sent(), [('key', 'W', state)])
+
+
 class Directions(unittest.TestCase):
     def test_every_stick_direction(self):
         proc = InputProcessor()
@@ -252,6 +265,11 @@ class Choosing(unittest.TestCase):
         self.assertEqual(dialog.action, '')
         self.press(dialog, Qt.Key.Key_Shift, up=True)
         self.assertEqual(dialog.action, 'key:Shift')
+        dialog = self.dialog()
+        self.press(dialog, Qt.Key.Key_Alt)
+        QApplication.sendEvent(dialog, QEvent(QEvent.Type.WindowDeactivate))    # Alt+Tab
+        self.press(dialog, Qt.Key.Key_W, 'W')
+        self.assertEqual(dialog.action, 'key:W')
 
     def panel(self, page, config=DEFAULT_CONFIG):
         from src.gui.settings_panel import SettingsPanel
@@ -349,6 +367,11 @@ class InTheApp(unittest.TestCase):
             window._panel._change('button_mapping', 'app:pause', 'camera_down')
             window._panel.flush()
             window._update_connection(True, 'USB:x')
+            with mock.patch.object(QApplication, 'activeModalWidget', return_value=window):
+                app._on_stick_data(raw(camera=1684))
+                self.app.processEvents()
+            self.assertEqual(app.config['active_profile'], 'default')   # a key was being chosen
+            app._on_stick_data(raw())
             app._on_stick_data(raw(camera=1684))
             self.app.processEvents()
             self.assertEqual(app.config['active_profile'], 'Race')

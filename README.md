@@ -33,7 +33,7 @@ them to games as a gamepad. They can press keys and mouse buttons as well.
   <img src="assets/controllers.png" alt="The drawings of the DJI RC 2, RC Pro, RC Pro 2 and RC-N1" width="680">
 </p>
 <p align="center">
-  <img src="assets/settings.png" alt="The settings of the buttons, dark theme, with a DJI RC Pro" width="680">
+  <img src="assets/settings.png" alt="Choosing what the buttons and dials do, dark theme, with a DJI RC Pro" width="680">
 </p>
 
 ---
@@ -196,7 +196,7 @@ Click a dial, a button or a stick in the app and choose what it does:
 | Choice | What happens |
 |--------|--------------|
 | Key or shortcut… | press the key you want, for example `W`, `Esc` or `Ctrl + Shift + F5`. It is held as long as the control is |
-| Gamepad button | also the triggers, fully pressed, and the Xbox or PS button |
+| Gamepad button | also the triggers, fully pressed, and the Xbox or PS button (on macOS the PS button only) |
 | Mouse | clicks, the wheel, or the pointer, which moves faster the further you push |
 | Sound and music | volume, mute, play, next, previous |
 | This app | next or previous profile, pause (games get nothing until you resume) |

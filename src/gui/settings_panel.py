@@ -6,6 +6,7 @@ copy of the config at once and reaches the app a moment later, so dragging a
 slider does not write the file for every step.
 """
 import copy
+import sys
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -77,7 +78,9 @@ def action_options(current: str, pad: str = 'xbox') -> list[tuple]:
         options.append((action_name(current), current))
     options += [(f"{pads.PADS[pad].short} gamepad",),
                 *((action_name(name, pad) + (", fully pressed" if name in ('LT', 'RT') else ""), name)
-                  for name in (*XBOX_BUTTONS, 'LT', 'RT'))]
+                  for name in (*XBOX_BUTTONS, 'LT', 'RT')
+                  # macOS keeps this button of an Xbox controller for itself
+                  if name != 'Guide' or pad != 'xbox' or sys.platform != 'darwin' or current == 'Guide')]
     for title, kind, names in (("Mouse", 'mouse', assignments.MOUSE), ("Sound and music", 'media', assignments.MEDIA),
                                ("This app", 'app', assignments.APP)):
         if keys.AVAILABLE or kind == 'app':

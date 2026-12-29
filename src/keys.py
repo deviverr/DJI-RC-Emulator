@@ -170,9 +170,9 @@ class _MacSender:
 
     def button(self, name: str, down: bool):
         number, pressed, released, _ = self._BUTTONS[name]
-        if down:
+        if down and name not in self._held_buttons:
             self._held_buttons.append(name)
-        elif name in self._held_buttons:
+        elif not down and name in self._held_buttons:
             self._held_buttons.remove(name)
         event = self._lib.CGEventCreateMouseEvent(
             self._source, pressed if down else released, self._pointer(), number)

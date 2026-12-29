@@ -46,6 +46,9 @@ class KeyDialog(QDialog):
         if event.type() == QEvent.Type.ShortcutOverride:
             event.accept()          # not a shortcut of this app
             return True
+        if event.type() == QEvent.Type.WindowDeactivate:
+            self._modifiers.clear()     # released in another window, as after Alt+Tab
+            self.shown.setText("\u2026")
         return super().event(event)
 
     def focusNextPrevChild(self, _next):

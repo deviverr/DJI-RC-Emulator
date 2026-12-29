@@ -304,10 +304,11 @@ class Application:
 
         # Reload all components with new settings
         self.input_proc.load_from_config(self.config)
+        # First: a dial that is still turned must not press its new button
+        self.assignments.load(self.config['button_mapping'])
         self.gamepad.load_from_config(self.config)
         if self.gamepad.switch_kind() and self.window:
             self._show_gamepad_status()
-        self.assignments.load(self.config['button_mapping'])
         self.rc.set_poll_interval(self.config.get('poll_interval_ms', 5))
         self.rc.set_format_override(self.config.get('rc_model_override'))
         self.rc.set_reconnect_interval(self.config.get('reconnect_interval_s', 2.0))

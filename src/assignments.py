@@ -57,8 +57,8 @@ class Assignments:
     Presses everything that is not an Xbox button.
 
     update() runs in the thread that reads the RC, load() in the window's. What
-    goes on while a control is held (wheel, pointer) has a thread of its own,
-    because over ADB no samples come while nothing changes.
+    goes on while a control is held (wheel, pointer) has a thread of its own, so
+    its speed does not depend on how often the controller sends.
     """
 
     def __init__(self, on_app_action=None, sender=None):
@@ -95,7 +95,7 @@ class Assignments:
             self.release()
 
     def release(self):
-        """Let go at once: over ADB the next sample comes only when something moves."""
+        """Let go at once, not only at the next sample."""
         with self._lock:
             self._quiet = True
             self._press([])
@@ -149,12 +149,11 @@ class Assignments:
                 wanted.append(('button', name))
         wanted = list(dict.fromkeys(wanted))
         for item in reversed([item for item in self._held if item not in wanted]):
-            self._send(*item, False)
-            self._held.remove(item)
+            if self._send(*item, False):        # or it stays pressed: the next sample tries again
+                self._held.remove(item)
         for item in wanted:
-            if item not in self._held:
+            if item not in self._held and self._send(*item, True):
                 self._held.append(item)
-                self._send(*item, True)
 
     def _tap(self, action: str):
         kind, _, name = action.partition(':')
@@ -163,16 +162,20 @@ class Assignments:
         elif kind == 'media' and name in keys.MEDIA:
             self._send('media', name)
 
-    def _send(self, what: str, *arguments):
+    def _send(self, what: str, *arguments) -> bool:
+        """False if the system refused, as Windows does while it asks for a password."""
         try:
             if self._sender is None:
                 self._sender = keys.create_sender()
             if self._sender is not None:
                 getattr(self._sender, what)(*arguments)
+            self._failed = False
+            return True
         except Exception as e:
             if not self._failed:        # it would fail again for every sample
                 logger.error("Could not press a key: %s", e)
             self._failed = True
+            return False
 
     # -- While a control is held --
 

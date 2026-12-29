@@ -11,7 +11,7 @@ from unittest import mock
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from src.config_manager import (  # noqa: E402
-    DEFAULT_CONFIG, ConfigManager, deep_merge, with_profile, without_profile,
+    DEFAULT_CONFIG, NEW_IN_PROFILES, ConfigManager, deep_merge, with_profile, without_profile,
 )
 from src.version import __version__  # noqa: E402
 
@@ -60,7 +60,8 @@ class Config(unittest.TestCase):
         self.assertEqual(config['window'], {'x': None, 'y': 40, 'width': 1040, 'height': 740})
         self.assertEqual(config['custom_usb_pids'], ['0x1234', 77])
         self.assertEqual(config['axes'], DEFAULT_CONFIG['axes'])
-        self.assertEqual(config['profiles'], {'b': {'trigger_mapping': {'lt_axis': None}, 'axis_mapping': {}}})
+        self.assertEqual(config['profiles'], {
+            'b': NEW_IN_PROFILES | {'trigger_mapping': {'lt_axis': None}, 'axis_mapping': {}}})
 
     def test_values_of_the_wrong_type_do_not_stop_the_app(self):
         from src.input_processor import InputProcessor
@@ -76,7 +77,7 @@ class Config(unittest.TestCase):
                    b' "profiles": {"a": 1, "b": {"axes": null}}}')
         config = ConfigManager(self.path).load()
         self.assertEqual((config['axis_mapping']['gamepad_left_x'], config['active_profile']), ('', 'default'))
-        self.assertEqual(config['profiles'], {'b': {'axes': DEFAULT_CONFIG['axes']}})
+        self.assertEqual(config['profiles'], {'b': NEW_IN_PROFILES | {'axes': DEFAULT_CONFIG['axes']}})
         processor = InputProcessor()
         processor.load_from_config(config)
         self.assertEqual(processor.process({'left_h': 1684})['gamepad_left_x'], 0)
@@ -86,7 +87,7 @@ class Config(unittest.TestCase):
         manager.load()
         manager.update({'profiles': {'a': {}, 'b': {}}})
         manager.update({'profiles': {'b': {}}})
-        self.assertEqual(ConfigManager(self.path).load()['profiles'], {'b': {}})
+        self.assertEqual(ConfigManager(self.path).load()['profiles'], {'b': NEW_IN_PROFILES})
 
     def test_defaults_are_never_modified(self):
         before = json.dumps(DEFAULT_CONFIG)
@@ -109,6 +110,19 @@ class OldProfiles(unittest.TestCase):
         self.assertEqual(race['poll_interval_ms'], 9)       # belongs to the computer
         self.assertEqual(race['button_mapping'], DEFAULT_CONFIG['button_mapping'])
         self.assertEqual(with_profile(race, 'default')['camera_button_threshold'], 0.5)
+
+
+    def test_new_settings_do_not_spread_to_old_profiles(self):
+        self.write(b'{"active_profile": "default", "profiles_follow_edits": true,'
+                   b' "profiles": {"Race": {"button_mapping": {"camera_up": "X"}}}}')
+        config = ConfigManager(self.path).load()
+        config.update(gamepad_type='ds4', stick_button_threshold=0.3)
+        config['button_mapping'].update(left_stick_up='key:W', photo='B')
+        race = with_profile(config, 'Race')
+        self.assertEqual((race['gamepad_type'], race['stick_button_threshold']), ('xbox', 0.6))
+        mapping = race['button_mapping']
+        self.assertEqual((mapping['left_stick_up'], mapping['camera_up'], mapping['photo']), ('', 'X', 'B'))
+        self.assertEqual(with_profile(race, 'default')['button_mapping']['left_stick_up'], 'key:W')
 
 
 class Profiles(unittest.TestCase):
