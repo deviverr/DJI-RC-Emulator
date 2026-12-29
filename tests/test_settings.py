@@ -172,10 +172,10 @@ class Panel(unittest.TestCase):
             if name in DEFAULT_CONFIG['button_mapping']]
         dials = ['camera_up', 'camera_down', 'scroll_up', 'scroll_down']
         self.assertEqual(buttons('rc', 'usb'), dials)
-        self.assertEqual(buttons('rc', 'adb'), dials + ['video', 'photo'])
+        self.assertEqual(buttons('rc', 'adb'), dials)
         self.assertEqual(buttons('rc_n', 'serial'), dials[:2])
         self.assertEqual(len(buttons('rc_pro', 'adb')), 13)
-        self.assertEqual(buttons('nonsense', None), dials + ['video', 'photo'])
+        self.assertEqual(buttons('nonsense', None), dials)
 
     def test_opening_every_page_changes_nothing(self):
         from src.gui.settings_panel import PAGES
@@ -190,13 +190,13 @@ class Panel(unittest.TestCase):
         self.assertEqual((self.changes, panel.config), ([], config))
 
     def test_unmapped_button_stays_unmapped(self):
-        panel = self.panel(DEFAULT_CONFIG)
+        panel = self.panel(DEFAULT_CONFIG | {'controller_model': 'rc_pro'})
         panel.show_control('photo')
         choice = panel.fields['photo']
         self.assertEqual(choice.currentData(), 'A')
         choice.setCurrentIndex(choice.findData(''))
         panel.flush()
-        saved = deep_merge(DEFAULT_CONFIG, self.changes[-1])
+        saved = deep_merge(panel.config, self.changes[-1])
         self.assertEqual(saved['button_mapping']['photo'], '')
         again = self.panel(saved)
         again.show_page('buttons')

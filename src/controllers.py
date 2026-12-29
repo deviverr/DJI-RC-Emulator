@@ -15,12 +15,10 @@ SHOULDERS = ('video', 'photo')
 FIVE_WAY = ('hat_up', 'hat_down', 'hat_left', 'hat_right', 'stick_press')
 SIDE = ('side_arrow', 'side_round')
 
-# What a controller with a screen sends over ADB. The RC Pro was measured button
-# by button (see adb_transport). C1, C2, Fn and Pause never leave a controller.
-_OVER_ADB = {
-    'rc_pro': LEFT_DIAL + RIGHT_DIAL + SHOULDERS + FIVE_WAY + SIDE,
-    'other': LEFT_DIAL + RIGHT_DIAL + SHOULDERS + FIVE_WAY + SIDE,
-}
+# The controllers whose buttons were seen to arrive, and only over ADB. The RC Pro
+# was measured button by button (see adb_transport). The DJI RC sends none, not
+# even photo and video, and nobody has measured the others.
+_OVER_ADB = {'rc_pro': SHOULDERS + FIVE_WAY + SIDE}
 
 
 def identify(name: str) -> str | None:
@@ -33,9 +31,9 @@ def identify(name: str) -> str | None:
     return None
 
 
-def has_screen(kind: str) -> bool:
-    """Whether it runs Android, so that ADB can read its buttons."""
-    return kind != 'rc_n'
+def has_buttons(kind: str) -> bool:
+    """Whether any of its buttons can be read, given the right connection."""
+    return kind in _OVER_ADB
 
 
 def button_sources(kind: str, transport: str) -> set[str]:
@@ -46,11 +44,8 @@ def button_sources(kind: str, transport: str) -> set[str]:
     counts as the best one. Over USB and serial only the dials arrive: with a
     button held, no register of the DJI RC changes.
     """
-    if not has_screen(kind):
-        return set(LEFT_DIAL)
-    if transport in ('usb', 'serial'):
-        return set(LEFT_DIAL + RIGHT_DIAL)
-    return set(_OVER_ADB.get(kind, LEFT_DIAL + RIGHT_DIAL + SHOULDERS))
+    dials = LEFT_DIAL if kind == 'rc_n' else LEFT_DIAL + RIGHT_DIAL
+    return {*dials, *(() if transport in ('usb', 'serial') else _OVER_ADB.get(kind, ()))}
 
 
 def from_config(config: dict) -> tuple[str, str]:

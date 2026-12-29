@@ -159,8 +159,8 @@ class SetupWizard(QDialog):
 
         missing = self._missing.get('adb')
         self._item(layout, "ADB from Google: " + ("not found" if missing else "ready"),
-                   "Controllers with a screen (DJI RC, RC 2, RC Pro) send their buttons, and fast "
-                   "stick movements, only over ADB."
+                   "An RC Pro sends its buttons and its fast stick movements only over ADB. "
+                   "The DJI RC and the RC-N1 work without it."
                    + (f" To install it, run in a terminal:\n{adb_install_hint()}" if missing else ""))
         self._item(layout, "On a controller with a screen",
                    "Open Settings, About, and tap the build number until developer mode turns on. "
