@@ -120,7 +120,7 @@ class SetupWizard(QDialog):
             layout.insertWidget(0, picture)
             layout.insertSpacing(1, 8)
         layout.addWidget(label("The app reads the sticks, dials and buttons of your controller over USB "
-                               "and shows them to games as an Xbox controller.", "soft"))
+                               "and shows them to games as an Xbox or PlayStation controller.", "soft"))
         self._item(layout, "What happens next",
                    "First you see what this computer still needs, then how to connect the controller. "
                    "You can open this guide again under Settings, App.")
@@ -134,7 +134,7 @@ class SetupWizard(QDialog):
         if sys.platform == 'win32':
             missing = self._missing.get('vigem')
             self._item(layout, "Virtual gamepad: " + ("not installed" if missing else "ready"),
-                       "The ViGEmBus driver makes the Xbox controller that games see."
+                       "The ViGEmBus driver makes the gamepad that games see."
                        + (" Install it, then restart this app." if missing else ""))
             if missing:
                 installer = os.path.join(_get_icon_dir(), "ViGEmBus_Setup_x64.msi")
@@ -149,7 +149,7 @@ class SetupWizard(QDialog):
                        "This copy of the app has no signed gamepad helper. The controller still "
                        "connects and the sticks move here, but games do not see it."
                        if missing else
-                       "Games see an Xbox Wireless Controller. The first time, macOS asks you to turn on "
+                       "Games see an Xbox or PlayStation controller. The first time, macOS asks you to turn on "
                        "DJI RC Emulator under Privacy & Security, Accessibility.")
 
         packages = self._missing.get('packages')
@@ -179,7 +179,7 @@ class SetupWizard(QDialog):
                    "The app connects by itself. The sticks on the screen move with yours. "
                    "If something is missing, the app says what and helps.")
         self._item(layout, "4. Start the game",
-                   "Choose the Xbox controller in the game's settings. Click a stick or a button in this app "
+                   "Choose the gamepad in the game's settings. Click a stick or a button in this app "
                    "to change what it does.")
         layout.addStretch(1)
         return page

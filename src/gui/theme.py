@@ -93,6 +93,7 @@ def style_sheet(p: Palette) -> str:
         QComboBox::drop-down {{ border: none; width: 24px; }}
         QComboBox QAbstractItemView {{ background: {p.panel}; border: 1px solid {p.line}; outline: none;
             selection-background-color: {p.accent}; selection-color: {p.on_accent}; }}
+        QComboBox QAbstractItemView::item:disabled {{ color: {p.soft}; }}
         QMenu {{ background: {p.panel}; border: 1px solid {p.line}; padding: 5px; }}
         QMenu::item {{ padding: 7px 26px 7px 12px; border-radius: 5px; }}
         QMenu::item:selected {{ background: {p.accent}; color: {p.on_accent}; }}

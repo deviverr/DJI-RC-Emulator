@@ -6,18 +6,23 @@ copy of the config at once and reaches the app a moment later, so dragging a
 slider does not write the file for every step.
 """
 import copy
+import sys
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from src import controllers
+from src import assignments, controllers, keys, pads
+from src.assignments import action_name
 from src.config_manager import DEFAULT_CONFIG, PROFILE_KEYS, with_profile, without_profile
 from src.gamepad import XBOX_BUTTONS
-from src.gui.controls import Choice, Curve, SliderRow, Switch, field, label, shortened
+from src.gui.controls import (
+    Choice, Curve, GroupedChoice, SliderRow, Switch, field, label, shortened,
+)
+from src.gui.key_dialog import KeyDialog
 from src.gui.theme import THEMES
-from src.input_processor import TRIGGER_SOURCE_AXES
+from src.input_processor import STICK_DIRECTIONS, TRIGGER_SOURCE_AXES
 
 AXIS_NAMES = {
     'left_v': "Left stick, up and down", 'left_h': "Left stick, left and right",
@@ -25,8 +30,8 @@ AXIS_NAMES = {
     'camera': "Left dial", 'scroll': "Right dial",
 }
 GAMEPAD_AXES = {
-    'gamepad_left_y': "Xbox left stick, up and down", 'gamepad_left_x': "Xbox left stick, left and right",
-    'gamepad_right_y': "Xbox right stick, up and down", 'gamepad_right_x': "Xbox right stick, left and right",
+    'gamepad_left_y': "Gamepad left stick, up and down", 'gamepad_left_x': "Gamepad left stick, left and right",
+    'gamepad_right_y': "Gamepad right stick, up and down", 'gamepad_right_x': "Gamepad right stick, left and right",
 }
 # Which stick flies what, as (left x, left y, right x, right y)
 MODES = {
@@ -43,51 +48,82 @@ BUTTON_GROUPS = (
     ("Small buttons beside the sticks", {'side_arrow': "Arrow button", 'side_round': "Round button"}),
 )
 BUTTON_NAMES = {key: name for _, group in BUTTON_GROUPS for key, name in group.items()}
+STICK_NAMES = {name: f"{name.partition('_')[0].capitalize()} stick, {name.rpartition('_')[2]}"
+               for name in STICK_DIRECTIONS}
+OTHER_KEY = 'key:?'         # opens the window that waits for a key
 CONTROL_PAGES = {'left_stick': ('left_stick', None), 'right_stick': ('right_stick', None),
                  'left_dial': ('buttons', 'camera_up'), 'right_dial': ('buttons', 'scroll_up'),
                  'video': ('buttons', 'video'), 'photo': ('buttons', 'photo'),
                  'five_way': ('buttons', 'hat_up'), 'side_arrow': ('buttons', 'side_arrow'),
                  'side_round': ('buttons', 'side_round')}
 PAGES = {
-    'left_stick': ("Left stick", "Curve, rate, dead zone, smoothing"),
-    'right_stick': ("Right stick", "Curve, rate, dead zone, smoothing"),
-    'buttons': ("Buttons and dials", "What each one presses in games"),
+    'left_stick': ("Left stick", "Curve, rate, dead zone, keys"),
+    'right_stick': ("Right stick", "Curve, rate, dead zone, keys"),
+    'buttons': ("Buttons and dials", "Gamepad buttons, keys, mouse and more"),
+    'gamepad': ("Gamepad", "What games see: Xbox or PlayStation"),
     'layout': ("Stick layout", "Modes 1 to 4 or your own"),
-    'triggers': ("Triggers", "Sticks and dials as LT and RT"),
+    'triggers': ("Triggers", "Sticks and dials as the triggers"),
     'connection': ("Connection", "Your controller, start and speed"),
     'profiles': ("Profiles", "A set of settings for every game"),
     'app': ("App", "Theme, log and help"),
 }
 
 
+def action_options(current: str, pad: str = 'xbox') -> list[tuple]:
+    """Everything a control can do, for a GroupedChoice."""
+    options = [("Nothing", "")]
+    if keys.AVAILABLE:
+        options.append(("Key or shortcut\u2026", OTHER_KEY))
+    if current.startswith('key:'):
+        options.append((action_name(current), current))
+    options += [(f"{pads.PADS[pad].short} gamepad",),
+                *((action_name(name, pad) + (", fully pressed" if name in ('LT', 'RT') else ""), name)
+                  for name in (*XBOX_BUTTONS, 'LT', 'RT')
+                  # macOS keeps this button of an Xbox controller for itself
+                  if name != 'Guide' or pad != 'xbox' or sys.platform != 'darwin' or current == 'Guide')]
+    for title, kind, names in (("Mouse", 'mouse', assignments.MOUSE), ("Sound and music", 'media', assignments.MEDIA),
+                               ("This app", 'app', assignments.APP)):
+        if keys.AVAILABLE or kind == 'app':
+            options += [(title,), *((name, f"{kind}:{key}") for key, name in names.items())]
+    return options
+
+
+def _listed(names: list[str]) -> str:
+    text = " and ".join(names) if len(names) < 3 else ", ".join(names)
+    return text if len(text) < 36 else f"{len(names)} functions"
+
+
 def control_labels(config: dict) -> dict[str, str]:
     """What each control does in games, for the drawing."""
-    buttons, axes = config['button_mapping'], config['axis_mapping']
-    triggers = {config['trigger_mapping'].get('lt_axis'): "LT",
-                config['trigger_mapping'].get('rt_axis'): "RT"}
+    buttons, axes, kind = config['button_mapping'], config['axis_mapping'], pads.from_config(config)
+    pad = pads.PADS[kind].short
+    short = {'gamepad_left_x': "left X", 'gamepad_left_y': "left Y",
+             'gamepad_right_x': "right X", 'gamepad_right_y': "right Y"}
+    triggers = {config['trigger_mapping'].get('lt_axis'): action_name('LT', kind),
+                config['trigger_mapping'].get('rt_axis'): action_name('RT', kind)}
     labels = {}
     for control, sources, axis in (('left_dial', ('camera_up', 'camera_down'), 'camera'),
                                    ('right_dial', ('scroll_up', 'scroll_down'), 'scroll'),
                                    ('video', ('video',), None), ('photo', ('photo',), None),
                                    ('side_arrow', ('side_arrow',), None), ('side_round', ('side_round',), None),
                                    ('five_way', controllers.FIVE_WAY, None)):
-        names = [buttons.get(source) for source in sources]
-        names = list(dict.fromkeys(name for name in [*names, triggers.get(axis) if axis else None] if name))
+        names = [action_name(buttons.get(source) or "", kind) for source in sources]
+        names += [triggers.get(axis) if axis else None,
+                  *(f"{pad} {short[key]}" for key, source in axes.items() if axis and source == axis and key in short)]
+        names = list(dict.fromkeys(name for name in names if name))
         if {'DPad Up', 'DPad Down', 'DPad Left', 'DPad Right'} <= set(names):
             names = ["DPad", *(name for name in names if not name.startswith('DPad'))]
-        labels[control] = (" and ".join(names) if len(names) < 3 else ", ".join(names)
-                           if len(names) < 4 else f"{len(names)} Xbox buttons")
-        labels[control] = labels[control] or "Not used"
-    short = {'gamepad_left_x': "left X", 'gamepad_left_y': "left Y",
-             'gamepad_right_x': "right X", 'gamepad_right_y': "right Y"}
+        labels[control] = _listed(names) or "Not used"
     for control, side in (('left_stick', 'left'), ('right_stick', 'right')):
         driven = [key for key, source in axes.items() if source.startswith(side)]
         labels[control] = {
-            frozenset(('gamepad_left_x', 'gamepad_left_y')): "Xbox left stick",
-            frozenset(('gamepad_right_x', 'gamepad_right_y')): "Xbox right stick",
-        }.get(frozenset(driven)) or "Xbox " + ", ".join(short[key] for key in driven if key in short)
-        if not driven:
-            labels[control] = "Not used"
+            frozenset(('gamepad_left_x', 'gamepad_left_y')): f"{pad} left stick",
+            frozenset(('gamepad_right_x', 'gamepad_right_y')): f"{pad} right stick",
+        }.get(frozenset(driven)) or f"{pad} " + ", ".join(short[key] for key in driven if key in short)
+        pressed = [action_name(buttons[name], kind) for name in STICK_DIRECTIONS
+                   if name.startswith(side) and buttons.get(name)]
+        if pressed or not driven:
+            labels[control] = _listed(([labels[control]] if driven else []) + pressed) or "Not used"
     return labels
 
 
@@ -253,8 +289,8 @@ class SettingsPanel(QWidget):
             self.fields[f"segment_{value}"] = button
         return box
 
-    def _choice(self, name: str, title: str, options, current, on_choice, stacked=False):
-        choice = Choice(options)
+    def _choice(self, name: str, title: str, options, current, on_choice, stacked=False, kind=Choice):
+        choice = kind(options)
         # A long name must not make the page wider than the panel
         choice.setSizeAdjustPolicy(Choice.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         choice.setCurrentIndex(max(0, choice.findData(current)))
@@ -315,10 +351,42 @@ class SettingsPanel(QWidget):
         invert = Switch("Invert", settings.get('inverted', False))
         invert.toggled.connect(lambda on: change('inverted', on))
         self.fields['inverted'] = self._add(invert)
+        self._section("When pushed")
+        self._note("The stick can press something in every direction, besides moving the gamepad's stick. "
+                   "Stick layout turns that off.")
+        self._layout.addSpacing(4)
+        for name in STICK_DIRECTIONS:
+            if name.startswith(side):
+                self._assignment(name, STICK_NAMES[name].partition(", ")[2].capitalize(), STICK_NAMES[name])
+        self._add_threshold('stick_button_threshold', "Push needed", "How far the stick has to go before it presses")
+
+    def _assignment(self, source: str, title: str, full_name: str):
+        """The choice of what a button, a dial or a stick direction does."""
+        current = self.config['button_mapping'].get(source) or ""
+
+        def choose(action):
+            if action != OTHER_KEY:
+                self._change('button_mapping', action, source)
+            else:                       # not from inside the signal of a list still open
+                QTimer.singleShot(0, self, lambda: self._ask_for_key(source, full_name))
+        self._choice(source, title, action_options(current, pads.from_config(self.config)), current, choose, kind=GroupedChoice)
+
+    def _ask_for_key(self, source: str, name: str):
+        dialog = KeyDialog(name, self.window())
+        dialog.exec()
+        dialog.deleteLater()
+        if dialog.action:
+            self._change('button_mapping', dialog.action, source)
+        self.show_page(self.page)       # with the new key in the list, or the old choice again
+
+    def _add_threshold(self, key: str, name: str, tip: str):
+        row = SliderRow(name, 0.1, 1, 0.01, self.config[key], tip=tip)
+        row.value_changed.connect(lambda value: self._change(key, value))
+        self.fields[key] = self._add(row)
 
     def _build_buttons(self):
-        self._note("Choose the Xbox button that games see.")
-        options = [("Nothing", ""), *((name, name) for name in XBOX_BUTTONS)]
+        self._note("Choose what each one does." + (
+            " Keys and mouse clicks go to the window in front, so not to this app." if keys.AVAILABLE else ""))
         sources, (kind, transport) = self.sources(), controllers.from_config(self.config)
         for title, group in BUTTON_GROUPS:
             group = {source: name for source, name in group.items() if source in sources}
@@ -326,13 +394,10 @@ class SettingsPanel(QWidget):
                 continue
             self._section(title)
             for source, name in group.items():
-                self._choice(source, name, options, self.config['button_mapping'].get(source, ""),
-                             lambda value, s=source: self._change('button_mapping', value, s))
+                self._assignment(source, name, name)
             if title == "Dials":
-                row = SliderRow("Turn needed", 0.1, 1, 0.01, self.config['camera_button_threshold'],
-                                tip="How far a dial has to turn before it presses its button")
-                row.value_changed.connect(lambda value: self._change('camera_button_threshold', value))
-                self.fields['camera_button_threshold'] = self._add(row)
+                self._add_threshold('camera_button_threshold', "Turn needed",
+                                    "How far a dial has to turn before it presses")
         if sources - {*controllers.LEFT_DIAL, *controllers.RIGHT_DIAL}:
             return
         if not controllers.has_buttons(kind):
@@ -344,8 +409,22 @@ class SettingsPanel(QWidget):
             self.fields['buttons_help'] = self._button("Show how", self.buttons_help_wanted.emit)
             self._add(self.fields['buttons_help'], 6)
 
+    def _build_gamepad(self):
+        self._note("What games take this controller for. Every profile has its own.")
+        self._layout.addSpacing(8)
+
+        def choose(kind):
+            self._change('gamepad_type', kind)
+            self.show_page(self.page)
+        kind = pads.from_config(self.config)
+        self._add(self._segments({name: pads.PADS[name].short for name in pads.available()}, kind, choose))
+        self._note("Works in most games. The sticks are the most precise." if kind == 'xbox' else
+                   "For games that show PlayStation buttons. Its sticks know 256 positions "
+                   "from end to end, those of the Xbox controller 65,536.", 12)
+        self._note("A running game may have to be started again after a change.", 8)
+
     def _build_layout(self):
-        self._note("Which stick moves which Xbox stick. Mode 2 is the usual one.")
+        self._note("Which stick moves which stick of the gamepad. Mode 2 is the usual one.")
         self._layout.addSpacing(8)
         order = ('gamepad_left_x', 'gamepad_left_y', 'gamepad_right_x', 'gamepad_right_y')
         mapping = self.config['axis_mapping']
@@ -361,10 +440,12 @@ class SettingsPanel(QWidget):
             self._change('axis_mapping', value, key)
             QTimer.singleShot(0, self, lambda: self.page == 'layout' and self.show_page('layout'))
         self._section("Your own layout")
-        self._note("For each Xbox stick, the stick of your controller that moves it.")
+        self._note("For each stick of the gamepad, the stick or dial of your controller that moves it.")
         self._layout.addSpacing(6)
         options = [("Nothing", ""), *((AXIS_NAMES[axis], axis)
-                                      for axis in ('left_v', 'left_h', 'right_v', 'right_h'))]
+                                      for axis in ('left_v', 'left_h', 'right_v', 'right_h', 'camera', 'scroll')
+                                      if axis != 'scroll' or axis in mapping.values()
+                                      or 'scroll_up' in self.sources())]
         for key, name in GAMEPAD_AXES.items():
             self._choice(key, name, options, mapping.get(key), lambda value, k=key: set_axis(k, value), stacked=True)
 
@@ -375,7 +456,9 @@ class SettingsPanel(QWidget):
         in_use = self.config['trigger_mapping'].values()
         options = [("Nothing", ""), *((AXIS_NAMES[axis], axis) for axis in TRIGGER_SOURCE_AXES
                                       if axis != 'scroll' or axis in in_use or 'scroll_up' in self.sources())]
-        for key, name in (('lt_axis', "Left trigger (LT)"), ('rt_axis', "Right trigger (RT)")):
+        kind = pads.from_config(self.config)
+        for key, name in (('lt_axis', f"Left trigger ({action_name('LT', kind)})"),
+                          ('rt_axis', f"Right trigger ({action_name('RT', kind)})")):
             self._choice(key, name, options, self.config['trigger_mapping'].get(key) or "",
                          lambda value, k=key: self._change('trigger_mapping', value or None, k), stacked=True)
 
@@ -532,7 +615,14 @@ class SettingsPanel(QWidget):
             for axis in (f"{self.page[:-6]}_{direction}" for direction in 'vh'):
                 config['axes'][axis] = defaults['axes'][axis]
                 config['smoothing'][axis] = defaults['smoothing'][axis]
-        for key in {'buttons': ('button_mapping', 'camera_button_threshold'), 'layout': ('axis_mapping',),
+            for name in STICK_DIRECTIONS:
+                if name.startswith(self.page):
+                    config['button_mapping'][name] = defaults['button_mapping'][name]
+            config['stick_button_threshold'] = defaults['stick_button_threshold']
+        if self.page == 'buttons':      # the sticks have pages of their own
+            defaults['button_mapping'].update({name: config['button_mapping'].get(name, "")
+                                               for name in STICK_DIRECTIONS})
+        for key in {'buttons': ('button_mapping', 'camera_button_threshold'), 'layout': ('axis_mapping',), 'gamepad': ('gamepad_type',),
                     'triggers': ('trigger_mapping',), 'app': ('theme', 'detailed_log'),
                     'connection': ('auto_connect', 'reconnect_interval_s', 'poll_interval_ms',
                                    'rc_model_override', 'custom_usb_pids', 'controller_model'),

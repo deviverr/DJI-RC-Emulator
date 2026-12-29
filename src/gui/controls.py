@@ -56,6 +56,25 @@ class Choice(QComboBox):
         _draw_chevron(self, 16)
 
 
+class GroupedChoice(Choice):
+    """A long list with headings: an option without a value is one."""
+
+    def __init__(self, options=(), parent=None):
+        super().__init__(parent=parent)
+        for text, *value in options:
+            self.addItem(text, *value)
+            if not value:
+                self.model().item(self.count() - 1).setEnabled(False)
+        self.setMaxVisibleItems(18)
+
+    def keyPressEvent(self, event):
+        # Some options open a window: do not run through them with the list closed
+        if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            self.showPopup()
+        else:
+            super().keyPressEvent(event)
+
+
 class MenuButton(QPushButton):
     """A button that opens a menu above itself."""
 

@@ -42,7 +42,7 @@ DEFAULT_CONFIG = {
         "gamepad_right_x": "right_h",
         "gamepad_right_y": "right_v",
     },
-    # RC input -> Xbox button name, "" = not mapped
+    # RC input -> what it does, "" = nothing. See assignments.py for the format.
     "button_mapping": {
         "camera_up": "Y",
         "camera_down": "B",
@@ -57,8 +57,18 @@ DEFAULT_CONFIG = {
         "hat_right": "DPad Right",
         "scroll_up": "Start",
         "scroll_down": "Back",
+        "left_stick_up": "",
+        "left_stick_down": "",
+        "left_stick_left": "",
+        "left_stick_right": "",
+        "right_stick_up": "",
+        "right_stick_down": "",
+        "right_stick_left": "",
+        "right_stick_right": "",
     },
-    "camera_button_threshold": 0.8,
+    "gamepad_type": "xbox",             # what games see, a key of pads.PADS
+    "camera_button_threshold": 0.8,     # turn of a dial that counts as a press
+    "stick_button_threshold": 0.6,      # the same for a stick
     "profiles": {},                     # name -> config snapshot
     "active_profile": "default",
     "profiles_follow_edits": True,      # see ConfigManager._adopt_old_profiles
@@ -134,7 +144,16 @@ def _repaired(value, default):
 
 # What a profile remembers. The rest belongs to the computer, not to a game.
 PROFILE_KEYS = ('axes', 'smoothing', 'axis_mapping', 'button_mapping',
-                'trigger_mapping', 'camera_button_threshold')
+                'trigger_mapping', 'camera_button_threshold', 'stick_button_threshold',
+                'gamepad_type')
+
+# Came with 1.4. A profile from before has the defaults of these, not what another
+# profile uses: its sticks would start to type.
+NEW_IN_PROFILES = {
+    'gamepad_type': DEFAULT_CONFIG['gamepad_type'],
+    'stick_button_threshold': DEFAULT_CONFIG['stick_button_threshold'],
+    'button_mapping': {key: "" for key in DEFAULT_CONFIG['button_mapping'] if '_stick_' in key},
+}
 
 
 def profile_snapshot(config: dict) -> dict:
@@ -217,7 +236,8 @@ class ConfigManager:
                     number for number in self._config['custom_usb_pids']
                     if isinstance(number, str) or type(number) is int]
                 self._config['profiles'] = {
-                    name: _repaired(profile, {k: DEFAULT_CONFIG[k] for k in PROFILE_KEYS})
+                    name: deep_merge(copy.deepcopy(NEW_IN_PROFILES),
+                                     _repaired(profile, {k: DEFAULT_CONFIG[k] for k in PROFILE_KEYS}))
                     for name, profile in self._config['profiles'].items() if isinstance(profile, dict)}
                 if 'profiles_follow_edits' not in loaded:
                     self._adopt_old_profiles()

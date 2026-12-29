@@ -8,8 +8,8 @@
 </h1>
 
 <p align="center">
-  <strong>v1.3</strong> — by <a href="https://deviver.art">deviver</a><br>
-  Turns your DJI RC controller into a virtual Xbox controller for FPV simulators
+  <strong>v1.4</strong> — by <a href="https://deviver.art">deviver</a><br>
+  Turns your DJI RC controller into a virtual Xbox or PlayStation controller for FPV simulators and games
 </p>
 
 <p align="center">
@@ -21,10 +21,10 @@
 
 ---
 
-Use your **DJI RC, RC 2, RC Pro, RC Pro 2 or RC-N1/N2/N3** as a virtual **Xbox controller** in **Liftoff**, **VelociDrone**, **DCL**, or any other game, on **Windows** and **macOS**.
+Use your **DJI RC, RC 2, RC Pro, RC Pro 2 or RC-N1/N2/N3** as a virtual **Xbox or PlayStation controller** in **Liftoff**, **VelociDrone**, **DCL**, or any other game, on **Windows** and **macOS**.
 
 The RC connects via **USB-C**. The app reads its sticks, dials and buttons and shows
-them to games as an Xbox controller.
+them to games as a gamepad. They can press keys and mouse buttons as well.
 
 <p align="center">
   <img src="assets/screenshot.png" alt="The main screen with a DJI RC" width="680">
@@ -33,7 +33,7 @@ them to games as an Xbox controller.
   <img src="assets/controllers.png" alt="The drawings of the DJI RC 2, RC Pro, RC Pro 2 and RC-N1" width="680">
 </p>
 <p align="center">
-  <img src="assets/settings.png" alt="The settings of the buttons, dark theme, with a DJI RC Pro" width="680">
+  <img src="assets/settings.png" alt="Choosing what the buttons and dials do, dark theme, with a DJI RC Pro" width="680">
 </p>
 
 ---
@@ -47,13 +47,18 @@ them to games as an Xbox controller.
   their own, chosen by itself when you plug one in (or by you under Settings →
   Connection)
 - **6 channels** — 4 stick axes and both dials
-- **Dials and buttons** — the dials press Xbox buttons on every controller. The
+- **Anything on any control** — every dial, button and stick direction can press a
+  gamepad button, any key or shortcut, a mouse button, the wheel, a media key, move
+  the pointer, switch the profile or pause, see [Assignments](#assignments)
+- **Several gamepads** — games see an Xbox controller, a DualShock 4 or, on macOS, a
+  DualSense
+- **Dials and buttons** — the dials work on every controller. The
   buttons themselves can be read only on an RC Pro; the app lists just what your
   controller really sends, see [Buttons](#buttons)
-- **Triggers** — a stick or dial as LT or RT
+- **Triggers** — a stick or dial as LT or RT, or a full pull from any control
 - **Curves** — expo, rate, dead zone and smoothing for every axis, with a live point
   on the curve; invert
-- **Stick layout** — modes 1 to 4 or your own
+- **Stick layout** — modes 1 to 4 or your own; a dial can move a stick axis too
 - **Profiles** — a set of settings for every game, one click to switch
 - **Connects by itself** — on launch, when plugged in later and after a lost cable
 - **Low latency** — every RC sample goes straight to the gamepad
@@ -83,9 +88,9 @@ they need no Python.
   macOS 15 and your permission under **Privacy & Security → Accessibility**; the
   app asks for it.
 
-> **1.3 is a pre-release.** On macOS the gamepad was tested in a game with a real
-> DJI RC (RM330), using a build from just before the new design. The Windows build
-> has only been tested with simulated input.
+> **1.4 is a pre-release.** On macOS the gamepads were checked with the two ways games
+> read them, Apple's GameController and SDL, and an earlier build in a game with a real
+> DJI RC (RM330). The Windows build has only been tested with simulated input.
 > Please [report how it went](https://github.com/deviverr/DJI-RC-Emulator/issues).
 
 ---
@@ -181,8 +186,42 @@ python3 -m venv .venv
 2. **Launch the app** — run `start.bat` or `python main.py`
 3. **Wait for "Ready to play"** — the app looks for the RC by itself. If something is missing, the screen says what. To choose a controller yourself, use the list at the bottom
 4. **Move the sticks** — they move in the app too
-5. **Open your simulator** (Liftoff, etc.) — choose the Xbox controller
+5. **Open your simulator** (Liftoff, etc.) — choose the gamepad
 6. **Adjust** — click a stick, dial or button in the app, or open Settings. Changes apply at once and are kept in the current profile
+
+### Assignments
+
+Click a dial, a button or a stick in the app and choose what it does:
+
+| Choice | What happens |
+|--------|--------------|
+| Key or shortcut… | press the key you want, for example `W`, `Esc` or `Ctrl + Shift + F5`. It is held as long as the control is |
+| Gamepad button | also the triggers, fully pressed, and the Xbox or PS button (on macOS the PS button only) |
+| Mouse | clicks, the wheel, or the pointer, which moves faster the further you push |
+| Sound and music | volume, mute, play, next, previous |
+| This app | next or previous profile, pause (games get nothing until you resume) |
+
+- Sticks have such choices for up, down, left and right, at the end of their page. To use
+  a stick for keys only (WASD, say), set its axes to Nothing under **Stick layout**.
+- Keys go to the window in front, so nothing is pressed while this app itself is in front.
+- A key is a place on the keyboard with its US name, whatever layout is switched on.
+- Windows does not let keys through to games started as administrator, unless this app
+  is too. Some games with anti-cheat ignore keys from other programs; the gamepad works
+  there. On macOS the keys need the same Accessibility permission as the gamepad. They
+  are not available on Linux.
+
+### Gamepads
+
+**Settings → Gamepad** chooses what games see. Every profile has its own.
+
+| Gamepad | Windows | macOS 15+ |
+|---------|---------|-----------|
+| Xbox | Xbox 360 | Xbox Series X |
+| DualShock 4 | yes (not tested with the driver yet) | yes |
+| DualSense | no, ViGEm does not have it | yes |
+
+Stay with Xbox if the game has no PlayStation pictures: its sticks are finer. Vibration,
+touchpad and motion sensors are not there.
 
 ### Buttons
 
@@ -198,7 +237,7 @@ Buttons can only be mapped if the controller reports them:
 
 The app shows only what arrives over the connection in use. C1, C2, Fn, Pause and
 RTH are handled inside the controllers and never reach the computer, so they
-cannot be mapped. Should a controller send a button that is not in this table, it
+cannot be used. Should a controller send a button that is not in this table, it
 appears in the settings as soon as you press it.
 
 ---

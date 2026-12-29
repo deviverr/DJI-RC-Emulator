@@ -17,14 +17,17 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from src import controllers
+from src import controllers, pads
 from src.adb_transport import UNAUTHORIZED_HELP, adb_install_hint, is_adb_available
+from src.assignments import action_name
 from src.config_manager import DEFAULT_CONFIG
 from src.gui import controls, theme
 from src.gui.controller_view import ControllerView
 from src.gui.controls import Choice, MenuButton, label
 from src.gui.log_view import LogView
-from src.gui.settings_panel import BUTTON_NAMES, CONTROL_PAGES, PAGES, SettingsPanel, control_labels
+from src.gui.settings_panel import (
+    BUTTON_NAMES, CONTROL_PAGES, PAGES, STICK_NAMES, SettingsPanel, control_labels,
+)
 from src.rc_connection import scan_all_devices
 from src.version import __app_name__, __author__, __description__, __kofi__, __version__, __website__
 
@@ -54,9 +57,12 @@ class MainWindow(QMainWindow):
     controller_found = Signal(str, str)     # kind and transport, see controllers.py
     error_received = Signal(str)
     devices_scanned = Signal(list, bool)
+    profile_step_wanted = Signal(int)       # +1 next, -1 previous
+    paused_changed = Signal(bool)
 
     settings_changed = Signal(dict)
     guide_wanted = Signal()
+    pause_wanted = Signal(bool)
 
     def __init__(self, config: dict | None = None):
         super().__init__()
@@ -69,6 +75,7 @@ class MainWindow(QMainWindow):
         self._stats = ""
         self._error = ""
         self._gamepad = ('ready', "")
+        self._paused = False
         self._problem: str | None = None    # None | 'adb_auth' | 'driver'
         self._scan_running = False
         self._scan_again = False
@@ -94,6 +101,8 @@ class MainWindow(QMainWindow):
         self.controller_found.connect(self._set_controller)
         self.error_received.connect(self._show_error)
         self.devices_scanned.connect(self._on_devices_scanned)
+        self.profile_step_wanted.connect(self._step_profile)
+        self.paused_changed.connect(self._show_paused)
 
         self._render_timer = QTimer(self)
         self._render_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -240,10 +249,25 @@ class MainWindow(QMainWindow):
         self._panel.set_config({**self._panel.config, 'detailed_log': on})
         self.settings_changed.emit({'detailed_log': on})
 
+    def _profiles(self) -> list[str]:
+        return sorted({*self._config['profiles'], self._config['active_profile']}, key=str.lower)
+
+    @Slot(int)
+    def _step_profile(self, step: int):
+        if QApplication.activeModalWidget():
+            return                  # what is being chosen there belongs to this profile
+        names = self._profiles()
+        self._panel.switch_profile(names[(names.index(self._config['active_profile']) + step) % len(names)])
+
+    @Slot(bool)
+    def _show_paused(self, paused: bool):
+        self._paused = paused
+        self._refresh()
+
     def _fill_profile_menu(self):
         self._profile_menu.clear()
         active = self._config['active_profile']
-        for name in sorted({*self._config['profiles'], active}, key=str.lower):
+        for name in self._profiles():
             action = QAction(name.replace('&', '&&'), self._profile_menu, checkable=True)
             action.setChecked(name == active)
             action.triggered.connect(lambda _=False, n=name: self._panel.switch_profile(n))
@@ -356,9 +380,13 @@ class MainWindow(QMainWindow):
                                 bars=connected and page in ('layout', 'triggers', 'buttons'))
         elif settings:
             screen.show_message("Settings", f"Profile: {self._config['active_profile']}")
+        elif connected and self._paused:
+            screen.show_message("Paused", "Games get nothing from the controller.", problems=(
+                ("Give control back", "Use the same control again or click here", "Resume",
+                 lambda: self.pause_wanted.emit(False)),))
         elif connected and self._gamepad[0] == 'ready':
             screen.show_message(
-                "Ready to play", "Games see an Xbox controller", self._stats, bars=True,
+                "Ready to play", f"Games see {pads.PADS[pads.from_config(self._config)].title}", self._stats, bars=True,
                 problems=tuple(problems))
         elif connected:
             screen.show_message(f"Connected. {steps} left", "Games cannot see the controller yet.",
@@ -416,10 +444,11 @@ class MainWindow(QMainWindow):
         unexpected = {source for source in BUTTON_NAMES if data.get(source)} - self._panel.sources()
         if unexpected and self._panel.add_seen(unexpected):
             self._show_config()     # it does arrive, so it can be set up
-        mapping = self._config['button_mapping']
-        pressed = [f"{name}: {mapping.get(source) or 'nothing'}"
-                   for source, name in BUTTON_NAMES.items() if data.get(source)]
-        for key, name in (('left_trigger', "LT"), ('right_trigger', "RT")):
+        mapping, kind = self._config['button_mapping'], pads.from_config(self._config)
+        pressed = [f"{name}: {action_name(mapping.get(source) or '', kind) or 'nothing'}"
+                   for source, name in (BUTTON_NAMES | STICK_NAMES).items()
+                   if data.get(source) and (source in BUTTON_NAMES or mapping.get(source))]
+        for key, name in (('left_trigger', action_name('LT', kind)), ('right_trigger', action_name('RT', kind))):
             if data.get(key):
                 pressed.append(f"{name} {data[key] / 255:.0%}")
         line = self._view.screen.pressed
@@ -635,7 +664,7 @@ class MainWindow(QMainWindow):
         else:
             QDesktopServices.openUrl(QUrl(VIGEM_URL))
         self._message("Install ViGEmBus", "Restart the app when the driver is installed.",
-                      f"ViGEmBus makes the Xbox controller that games see. Its page:\n{VIGEM_URL}")
+                      f"ViGEmBus makes the gamepad that games see. Its page:\n{VIGEM_URL}")
 
     def _show_about(self):
         self._message(
