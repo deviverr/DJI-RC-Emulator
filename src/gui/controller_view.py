@@ -207,7 +207,8 @@ class ControllerView(QWidget):
         drawing = DRAWINGS[kind]
         self._controls = [control for control in CONTROL_NAMES if control in drawing.sticks or (
             control in (drawing.dials | drawing.buttons) and sources.intersection(CONTROL_SOURCES[control]))]
-        self._hovered = self._hovered if self._hovered in self._controls else None
+        if self._hovered not in self._controls:
+            self._hover(None)
         if drawing is not self._drawing:
             self._drawing = drawing
             self._place_screen()
@@ -306,8 +307,8 @@ class ControllerView(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        if self._background is None:
-            ratio = self.devicePixelRatioF()
+        ratio = self.devicePixelRatioF()        # another one on another monitor
+        if self._background is None or self._background.devicePixelRatio() != ratio:
             self._background = QPixmap((self.size().toSizeF() * ratio).toSize())
             self._background.setDevicePixelRatio(ratio)
             self._background.fill(QColor(self._theme.bg))

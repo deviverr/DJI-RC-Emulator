@@ -118,16 +118,17 @@ class Application:
         self.window = MainWindow(self.config)
         self.window.restore_window_geometry(self.config.get('window', {}))
 
-        # Show the setup guide on the first run
-        if should_show_wizard():
-            self._show_guide()
-            mark_setup_done()
-
-        # Wire up callbacks
+        # Wire up callbacks. Before the guide: the window looks for controllers
+        # while that is open, and what it finds has to be saved.
         self.window.on_connect_clicked = self._on_connect
         self.window.on_disconnect_clicked = self._on_disconnect
         self.window.settings_changed.connect(self._apply_settings)
         self.window.guide_wanted.connect(self._show_guide)
+
+        # Show the setup guide on the first run
+        if should_show_wizard():
+            self._show_guide()
+            mark_setup_done()
 
         # Wire up RC connection callbacks (thread-safe via Qt signals)
         self.rc.on_stick_data = self._on_stick_data

@@ -417,8 +417,7 @@ class ADBJoystickTransport:
         """
         Hand the newest frame to callback again.
 
-        getevent only reports changes, while smoothing, the scroll buttons and
-        the display expect a steady stream of samples, as DUML polling gives.
+        getevent only reports changes, while smoothing and the display expect a steady stream of samples, as DUML polling gives.
         """
         with self._emit_lock:
             if self._last_frame is not None and self.is_open:

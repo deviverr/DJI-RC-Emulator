@@ -27,7 +27,7 @@ def identify(name: str) -> str | None:
     """The kind of controller a model, product or port name belongs to, if known."""
     text = re.sub(r'[^a-z0-9]', '', name.lower())
     for kind, pattern in (('rc_pro2', 'rcpro2'), ('rc_pro', 'rcpro|rm510'), ('rc_n', 'rcn[123]|rc231'),
-                          ('rc', 'rm330'), ('rc2', 'djirc2'), ('rc', 'djirc$')):
+                          ('rc', 'rm330'), ('rc2', 'djirc2|rc331'), ('rc', 'djirc$')):
         if re.search(pattern, text):
             return kind
     return None

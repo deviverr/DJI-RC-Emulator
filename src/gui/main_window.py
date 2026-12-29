@@ -213,7 +213,10 @@ class MainWindow(QMainWindow):
     def _show_config(self):
         self._view.set_controller(controllers.from_config(self._config)[0], self._panel.sources())
         self._view.set_labels(control_labels(self._config))
-        self._profile_btn.setText(f"Profile: {self._config['active_profile']}".replace('&', '&&'))
+        name = self._config['active_profile']
+        self._profile_btn.setToolTip(name)
+        self._profile_btn.setText(
+            f"Profile: {name if len(name) <= 16 else name[:15].rstrip() + '\u2026'}".replace('&', '&&'))
         self._fill_profile_menu()
         self._log.detailed.setChecked(self._config['detailed_log'])
 
@@ -221,10 +224,10 @@ class MainWindow(QMainWindow):
     def _set_controller(self, kind: str, transport: str):
         """Show another controller, and remember it for the next start."""
         found = {'kind': kind, 'transport': transport}
-        if found == self._config['last_controller']:
+        last = self._config['last_controller']
+        if all(last.get(key) == value for key, value in found.items()):
             return
-        self._panel.seen.clear()
-        self._panel.set_config({**self._panel.config, 'last_controller': found})
+        self._panel.set_controller(found)
         self._config['last_controller'] = found
         self._show_config()
         self.settings_changed.emit({'last_controller': found})
@@ -407,16 +410,16 @@ class MainWindow(QMainWindow):
         self._view.show_sample(data)
         self._panel.show_sample(data)
         unexpected = {source for source in BUTTON_NAMES if data.get(source)} - self._panel.sources()
-        if unexpected:              # it does arrive, so it can be set up
-            self._panel.seen |= unexpected
-            self._show_config()
+        if unexpected and self._panel.add_seen(unexpected):
+            self._show_config()     # it does arrive, so it can be set up
         mapping = self._config['button_mapping']
         pressed = [f"{name}: {mapping.get(source) or 'nothing'}"
                    for source, name in BUTTON_NAMES.items() if data.get(source)]
         for key, name in (('left_trigger', "LT"), ('right_trigger', "RT")):
             if data.get(key):
                 pressed.append(f"{name} {data[key] / 255:.0%}")
-        text = " \u00b7 ".join(pressed)
+        line = self._view.screen.pressed
+        text = line.fontMetrics().elidedText(" \u00b7 ".join(pressed), Qt.TextElideMode.ElideRight, line.width())
         if self._view.screen.pressed.text() != text:
             self._view.screen.pressed.setText(text)
 
@@ -502,6 +505,7 @@ class MainWindow(QMainWindow):
     def _show_devices(self, devices: list):
         """Fill the dropdown and note what keeps a device from working."""
         current = self._port_combo.currentData()
+        chosen = self._port_combo.currentText()
         self._port_combo.blockSignals(True)
         self._port_combo.clear()
         self._port_combo.addItem("Find controller automatically", None)
@@ -527,7 +531,13 @@ class MainWindow(QMainWindow):
             if current and self._port_combo.itemData(i) == current:
                 self._port_combo.setCurrentIndex(i)
                 break
+        gone = bool(current) and self._port_combo.currentData() != current
+        if gone and self._is_connected:     # still in use, or lost in a moment
+            self._port_combo.addItem(chosen, current)
+            self._port_combo.setCurrentIndex(self._port_combo.count() - 1)
         self._port_combo.blockSignals(False)
+        if gone and self._connecting:       # search for what the list says now
+            self._on_connect()
 
         if not self._is_connected:
             found = [(controllers.identify(dev.get('model') or dev['description']), dev['type'])
@@ -658,16 +668,16 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def get_window_geometry(self) -> dict:
-        geo = self.geometry()
-        return {'x': geo.x(), 'y': geo.y(), 'width': geo.width(), 'height': geo.height()}
+        # move() places the frame, resize() sets the size without it
+        return {'x': self.x(), 'y': self.y(), 'width': self.width(), 'height': self.height()}
 
     def restore_window_geometry(self, config: dict):
-        x, y = config.get('x'), config.get('y')
+        x, y = (None if config.get(key) is None else int(config[key]) for key in ('x', 'y'))
         # The screen it was on may be gone
         screen = QGuiApplication.screenAt(QPoint(x + 60, y + 10)) if None not in (x, y) else None
         room = (screen or QGuiApplication.primaryScreen()).availableGeometry()
         # Leave space for the title bar: the buttons are at the bottom edge
-        self.resize(min(config.get('width') or 1040, room.width() - 16),
-                    min(config.get('height') or 740, room.height() - 40))
+        self.resize(min(int(config.get('width') or 1040), room.width() - 16),
+                    min(int(config.get('height') or 740), room.height() - 40))
         if screen:
             self.move(x, y)

@@ -9,13 +9,13 @@ import copy
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from src import controllers
 from src.config_manager import DEFAULT_CONFIG, PROFILE_KEYS, with_profile, without_profile
 from src.gamepad import XBOX_BUTTONS
-from src.gui.controls import Choice, Curve, SliderRow, Switch, field, label
+from src.gui.controls import Choice, Curve, SliderRow, Switch, field, label, shortened
 from src.gui.theme import THEMES
 from src.input_processor import TRIGGER_SOURCE_AXES
 
@@ -137,6 +137,25 @@ class SettingsPanel(QWidget):
         self.config = copy.deepcopy(config)
         self.show_page(self.page)
 
+    def set_controller(self, found: dict):
+        """Another controller is in use. Leaves alone what the user is typing."""
+        self.seen.clear()
+        self.config['last_controller'] = dict(found)
+        if self.page in ('buttons', 'triggers'):
+            self.show_page(self.page)
+        elif self.page == 'connection':
+            self.fields['controller_model'].setItemText(0, self._found_automatically())
+
+    def add_seen(self, sources: set[str]) -> bool:
+        """These buttons do arrive. False while the open page cannot change."""
+        shown = self.page in ('buttons', 'triggers')
+        if shown and (QApplication.activePopupWidget() or QApplication.mouseButtons()):
+            return False                # the user is choosing something in it
+        self.seen |= sources
+        if shown:
+            self.show_page(self.page)
+        return True
+
     def flush(self):
         """Hand over what has been changed so far."""
         self._timer.stop()
@@ -236,6 +255,8 @@ class SettingsPanel(QWidget):
 
     def _choice(self, name: str, title: str, options, current, on_choice, stacked=False):
         choice = Choice(options)
+        # A long name must not make the page wider than the panel
+        choice.setSizeAdjustPolicy(Choice.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         choice.setCurrentIndex(max(0, choice.findData(current)))
         choice.currentIndexChanged.connect(lambda _: on_choice(choice.currentData()))
         self.fields[name] = choice
@@ -356,9 +377,8 @@ class SettingsPanel(QWidget):
 
     def _build_connection(self):
         self._layout.addSpacing(8)
-        last = controllers.NAMES.get(self.config['last_controller'].get('kind'), "DJI RC")
         self._choice('controller_model', "Controller",
-                     [(f"Find automatically ({last})", "auto"),
+                     [(self._found_automatically(), "auto"),
                       *((name, kind) for kind, name in controllers.NAMES.items() if kind != 'other')],
                      self.config['controller_model'],
                      lambda value: self._change('controller_model', value), stacked=True)
@@ -398,6 +418,10 @@ class SettingsPanel(QWidget):
             self._add(field(text, self._button(
                 "Remove", lambda _=False, n=number: self._remove_product_id(n))))
 
+    def _found_automatically(self) -> str:
+        last = controllers.NAMES.get(self.config['last_controller'].get('kind'), "DJI RC")
+        return f"Find automatically ({last})"
+
     def _add_product_id(self):
         text = self.fields['product_id'].text().strip()
         try:
@@ -426,7 +450,8 @@ class SettingsPanel(QWidget):
         self._choice('profile', "Profile", [(name, name) for name in names], active,
                      lambda name: QTimer.singleShot(0, self, lambda: self.switch_profile(name)))
         if len(names) > 1:
-            self.fields['delete'] = self._button(f"Delete \u201c{active}\u201d", self._delete_profile)
+            self.fields['delete'] = self._button("", self._delete_profile)
+            self.fields['delete'].setText(shortened(self.fields['delete'], f"Delete \u201c{active}\u201d", 230))
             self._add(self.fields['delete'], 6)
         self._section("New profile")
         self._note("Starts as a copy of the one in use.")

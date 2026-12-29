@@ -47,6 +47,21 @@ class Config(unittest.TestCase):
             self.write(data)
             self.assertEqual(ConfigManager(self.path).load(), DEFAULT_CONFIG, data)
 
+    def test_impossible_values_inside_groups_are_dropped(self):
+        self.write(b"""{"trigger_mapping": {"lt_axis": ["left_v"], "rt_axis": "camera"},
+            "axis_mapping": {"gamepad_left_x": "right_h", "other": 5},
+            "window": {"x": "left", "y": 40, "width": NaN, "height": Infinity},
+            "custom_usb_pids": [null, 1.5, [], "0x1234", 77, true],
+            "axes": {"left_v": {"expo": NaN, "rate": 1e300}},
+            "profiles": {"b": {"trigger_mapping": {"lt_axis": {}}, "axis_mapping": {"other": []}}}}""")
+        config = ConfigManager(self.path).load()
+        self.assertEqual(config['trigger_mapping'], {'lt_axis': None, 'rt_axis': 'camera'})
+        self.assertEqual(config['axis_mapping'], DEFAULT_CONFIG['axis_mapping'] | {'gamepad_left_x': 'right_h'})
+        self.assertEqual(config['window'], {'x': None, 'y': 40, 'width': 1040, 'height': 740})
+        self.assertEqual(config['custom_usb_pids'], ['0x1234', 77])
+        self.assertEqual(config['axes'], DEFAULT_CONFIG['axes'])
+        self.assertEqual(config['profiles'], {'b': {'trigger_mapping': {'lt_axis': None}, 'axis_mapping': {}}})
+
     def test_values_of_the_wrong_type_do_not_stop_the_app(self):
         from src.input_processor import InputProcessor
         for key in DEFAULT_CONFIG:
@@ -144,6 +159,11 @@ class Panel(unittest.TestCase):
             'segment_1', 'segment_2', 'segment_3', 'segment_4', 'camera_button_threshold',
             'auto_connect', 'reconnect_interval_s', 'poll_interval_ms', 'rc_model_override',
             'product_id', 'controller_model', 'profile', 'new_profile', 'segment_dark', 'detailed_log'}, found)
+
+    def test_long_profile_name_fits(self):
+        panel = self.opened('profiles', DEFAULT_CONFIG | {
+            'active_profile': 'W' * 40, 'profiles': {'W' * 40: {}, 'M' * 40: {}}})
+        self.assertLessEqual(panel._scroll.widget().minimumSizeHint().width(), 390)
 
     def test_only_buttons_that_arrive_are_listed(self):
         buttons = lambda kind, transport: [  # noqa: E731

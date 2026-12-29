@@ -170,16 +170,51 @@ class Connection(unittest.TestCase):
 
     def test_connection_finished_after_stop_is_closed(self):
         connection, transport = RCConnection(), FakeRM330()
+        opening, answered, states = threading.Event(), threading.Event(), []
+
+        def slow_open(pid=None):
+            opening.set()
+            answered.wait(10)
+
+        transport.open = slow_open
+        connection.on_connection_changed = lambda up, port: states.append(up)
+        connection.on_error = states.append
+        connection.set_device_override({'type': 'usb', 'pid': 0x1023})
+        with mock.patch.object(rc_connection, 'USBBulkTransport', lambda: transport):
+            connection.start()
+            thread = connection._thread
+            opening.wait(10)
+            connection.stop()
+            answered.set()
+            thread.join(10)
+        self.assertFalse(thread.is_alive() or transport.is_open or connection.connected)
+        self.assertEqual(states, [])
+
+    def test_stop_and_start_during_a_slow_search_keeps_one_thread_at_work(self):
+        connection, answered, active, most = RCConnection(), threading.Event(), [], []
 
         def slow_connect():
-            connection._stop_event.set()         # stop() came and gave up waiting
-            connection._usb, connection._active_transport = transport, 'usb'
-            connection._connected = True
-            return True
+            active.append(1)
+            most.append(len(active))
+            answered.wait(10)
+            time.sleep(0.02)
+            active.pop()
+            return False
 
-        connection._connect = slow_connect
-        connection._run()
-        self.assertFalse(transport.is_open or connection.connected)
+        connection._connect, connection._reconnect_interval = slow_connect, 0.01
+        connection.start()
+        first = connection._thread
+        self.wait_for(lambda: active)
+        connection.stop()
+        connection.start()
+        answered.set()
+        self.wait_for(lambda: len(most) > 4)
+        self.assertFalse(first.is_alive())
+        self.assertEqual(max(most), 1)
+        last = connection._thread
+        connection.stop()
+        last.join(10)
+        self.assertFalse(last.is_alive())
 
 
 if __name__ == '__main__':
